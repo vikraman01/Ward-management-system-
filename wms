@@ -1,0 +1,995 @@
+/************************************************
+ * Combined Apps Script - Fixed & Hardened
+ * + Admission Source (column K) + Admissions Today
+ * + Ward-wise reports and second WhatsApp button (G3)
+ * + Detailed Discharges (new) + button (Daily_Census!G2)
+ * Fix: avoid overwriting Daily_Summary G2 (counts) — Admin Census link moved to H2
+ * Fix (new): discharge counts robust to time component; auto-fill DOD as date-only
+ ************************************************/
+
+/* -------------------------
+   CONFIG: sheet names & cells
+   ------------------------- */
+const S_MASTER = "Master_Log";
+const S_TODO = "Today_ToDo";
+const S_PENDING = "Pending_Reports";
+const S_CULTURE = "Culture_Tracker";
+
+const S_CENSUS = "Ward_Census_Master";
+const S_DAILY = "Daily_Census";
+const S_SUMMARY = "Daily_Summary";
+const S_DISCHARGED = "Discharged_Pending_Reports";
+
+/* Cells where script writes hyperlinks (ignored in onEdit)
+   NOTE: added G3 for the new ward-wise reports button and Daily_Census G2
+   Admin Census link moved from Daily_Summary!G2 to Daily_Summary!H2 to avoid overwriting counts.
+*/
+const LINK_CELLS = [
+  { sheet: S_TODO, a1: "G2" },       // daily summary link
+  { sheet: S_TODO, a1: "G3" },       // ward-wise reports link (NEW)
+  { sheet: S_TODO, a1: "G4" },       // ward -> status
+  { sheet: S_DAILY, a1: "G1" },      // detailed census link
+  { sheet: S_DAILY, a1: "G2" },      // detailed discharges (NEW)
+  { sheet: S_SUMMARY, a1: "H2" }     // admin census link moved to H2
+];
+
+/* -------------------------
+   SAFE UI helper (no crash in triggers)
+   ------------------------- */
+function safeAlert_(msg) {
+  try {
+    SpreadsheetApp.getUi().alert(msg);
+  } catch (e) {
+    // Running in trigger/non-UI context — ignore
+    console.log("safeAlert_ suppressed (no UI): " + msg);
+  }
+}
+
+/* -------------------------
+   UTILITIES
+   ------------------------- */
+function normalizeName(name) {
+  return name ? name.toString().trim().toUpperCase().replace(/\s+/g, " ") : "";
+}
+
+function isStatusPending(status) {
+  // Blank or anything other than Done/Completed means pending
+  if (!status || status.toString().trim() === "") return true;
+  const s = status.toString().trim().toLowerCase();
+  return (s !== "done" && s !== "completed");
+}
+
+function todayYYYYMMDD() {
+  const t = new Date();
+  return Utilities.formatDate(t, Session.getScriptTimeZone() || "Asia/Kolkata", "yyyyMMdd");
+}
+function formatDateForCompare(v) {
+  // v may be a Date or a string; try to create Date and format
+  try {
+    if (!v) return null;
+    const d = new Date(v);
+    if (isNaN(d.getTime())) return null;
+    return Utilities.formatDate(d, Session.getScriptTimeZone() || "Asia/Kolkata", "yyyyMMdd");
+  } catch (e) {
+    return null;
+  }
+}
+function dateDiffDays(d1, d2) {
+  // difference in days: d1 - d2
+  if (!d1 || !d2) return null;
+  const t1 = new Date(d1).setHours(0,0,0,0);
+  const t2 = new Date(d2).setHours(0,0,0,0);
+  return Math.round((t1 - t2) / (1000 * 60 * 60 * 24));
+}
+
+/* -------------------------
+   BUILD LOOKUP: Census data
+   Returns: { ipMap, nameWardMap }
+   NOTE: now reads Admission_Source from column K (index 10)
+   ------------------------- */
+function buildCensusLookup_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(S_CENSUS);
+  const ipMap = {};
+  const nameWardMap = {};
+
+  if (!sheet) return { ipMap, nameWardMap };
+
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return { ipMap, nameWardMap };
+
+  // Read A:K (11 columns) so Admission_Source (K) is included
+  const data = sheet.getRange(2,1,lastRow-1,11).getValues(); // A:K
+  data.forEach(row => {
+    const doa = row[0];
+    const dod = row[1];
+    const ip = row[2] ? row[2].toString().trim() : "";
+    const patient = row[3] ? row[3].toString().trim() : "";
+    const ward = row[6] ? row[6].toString().trim() : "";
+    const outcome = row[8] ? row[8].toString().trim() : "";
+    const admissionSource = row[10] ? row[10].toString().trim() : ""; // column K
+    const key = `${normalizeName(patient)}|${ward}`;
+
+    const obj = { doa: doa, dod: dod, ip: ip, patient: patient, ward: ward, outcome: outcome, admissionSource: admissionSource };
+    if (ip) ipMap[ip] = obj;
+    if (patient && ward) nameWardMap[key] = obj;
+  });
+
+  return { ipMap, nameWardMap };
+}
+
+/* -------------------------
+   Determine whether patient is still admitted
+   ------------------------- */
+function isStillAdmitted_(ip, patient, ward, censusLookup) {
+  const { ipMap, nameWardMap } = censusLookup;
+  if (ip && ipMap[ip]) {
+    const rec = ipMap[ip];
+    if (rec.outcome && (rec.outcome.toString().toLowerCase() === "discharged" || rec.outcome.toString().toLowerCase() === "death")) return false;
+    if (rec.dod && rec.dod !== "") return false;
+    return true;
+  }
+  const key = `${normalizeName(patient)}|${ward}`;
+  if (nameWardMap[key]) {
+    const rec = nameWardMap[key];
+    if (rec.outcome && (rec.outcome.toString().toLowerCase() === "discharged" || rec.outcome.toString().toLowerCase() === "death")) return false;
+    if (rec.dod && rec.dod !== "") return false;
+    return true;
+  }
+  // Not found -> assume admitted
+  return true;
+}
+
+/* -------------------------
+   POPULATE Discharged_Pending_Reports
+   Script-driven rebuild (clears and writes fresh)
+   ------------------------- */
+function populateDischargedPending_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const master = ss.getSheetByName(S_MASTER);
+  const sheet = ss.getSheetByName(S_DISCHARGED) || ss.insertSheet(S_DISCHARGED);
+
+  // Clear everything and add header
+  sheet.clearContents();
+  const headers = ["Date_Ordered","Patient","IP_No","Ward/Bed","Type","Task_or_Test","Priority","Expected_Days","Expected_Report_Date","Status","Notes","Outcome","DOD","Days_Since_Discharge"];
+  sheet.appendRow(headers);
+
+  if (!master) return;
+
+  const lastRow = master.getLastRow();
+  if (lastRow < 2) return;
+
+  const censusLookup = buildCensusLookup_();
+  const rows = master.getRange(2,1,lastRow-1,14).getValues();
+  const outRows = [];
+  const today = new Date();
+
+  rows.forEach(r => {
+    const dateOrdered = r[0];
+    const patient = r[1];
+    const ip = r[2] ? r[2].toString().trim() : "";
+    const ward = r[3];
+    const type = r[4];
+    const task = r[5];
+    const priority = r[6];
+    const expectedDays = r[7];
+    const expectedDate = r[8];
+    const statusRaw = r[9];
+    const notes = r[13];
+
+    if (!type || type.toString().trim().toLowerCase() !== "investigation") return;
+
+    const pending = isStatusPending(statusRaw);
+    if (!pending) return;
+
+    // If patient is still admitted => skip
+    const admitted = isStillAdmitted_(ip, patient, ward, censusLookup);
+    if (admitted) return;
+
+    // get census info if available
+    let outcome = "";
+    let dod = "";
+    if (ip && censusLookup.ipMap[ip]) {
+      outcome = censusLookup.ipMap[ip].outcome || "";
+      dod = censusLookup.ipMap[ip].dod || "";
+    } else {
+      const key = `${normalizeName(patient)}|${ward}`;
+      if (censusLookup.nameWardMap[key]) {
+        outcome = censusLookup.nameWardMap[key].outcome || "";
+        dod = censusLookup.nameWardMap[key].dod || "";
+      }
+    }
+
+    let daysSince = "";
+    if (dod) {
+      const d = new Date(dod);
+      daysSince = dateDiffDays(today, d);
+    }
+
+    outRows.push([
+      dateOrdered,
+      patient,
+      ip,
+      ward,
+      type,
+      task,
+      priority,
+      expectedDays,
+      expectedDate,
+      statusRaw,
+      notes,
+      outcome,
+      dod,
+      daysSince
+    ]);
+  });
+
+  if (outRows.length > 0) {
+    sheet.getRange(2,1,outRows.length,outRows[0].length).setValues(outRows);
+  }
+}
+
+/* -------------------------
+   APPLY FORMULAS (safe, writes only if blank)
+   - uses 2: ranges and quoted sheet names for safety
+   - also places admissions-today formulas into Daily_Summary (if blank)
+   ------------------------- */
+function applyFormulas() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  // ---------- Master_Log: I and O ----------
+  const master = ss.getSheetByName(S_MASTER);
+  if (master) {
+    const lastRow = master.getLastRow();
+    if (lastRow >= 2) {
+      const colI = master.getRange(2,9,lastRow-1,1).getValues();
+      for (let i=0;i<colI.length;i++){
+        if (!colI[i][0]) {
+          master.getRange(2+i,9).setFormulaR1C1("=RC[-8]+RC[-1]");
+        }
+      }
+      const colO = master.getRange(2,15,lastRow-1,1).getValues();
+      for (let i=0;i<colO.length;i++){
+        if (colO[i][0] === "" || colO[i][0] === null) {
+          master.getRange(2+i,15).setFormulaR1C1('=IF(OR(RC[-5]="Pending",RC[-5]=""),TRUE,FALSE)');
+        }
+      }
+    }
+  }
+
+  // Helper to quote sheet names safely
+  function q(name) { return "'" + name.replace(/'/g,"\\'") + "'"; }
+
+  // ---------- Pending_Reports FILTER (single-cell) ----------
+  const pendingSheet = ss.getSheetByName(S_PENDING);
+  if (pendingSheet) {
+    const pendingFormula = '=FILTER({' +
+      q(S_MASTER) + '!B2:B,' + q(S_MASTER) + '!D2:D,' + q(S_MASTER) + '!F2:F,' + q(S_MASTER) + '!G2:G,' + q(S_MASTER) + '!N2:N' +
+      '}, ' + q(S_MASTER) + '!A2:A=TODAY(), ' + q(S_MASTER) + '!O2:O=TRUE)';
+    const cell = pendingSheet.getRange("A2");
+    if (!cell.getValue()) cell.setFormula(pendingFormula);
+  }
+
+  // ---------- Daily_Census FILTER (single-cell) ----------
+  const dailySheet = ss.getSheetByName(S_DAILY);
+  if (dailySheet) {
+    const dailyFormula = '=FILTER({' +
+      q(S_CENSUS) + '!D2:D,' +
+      q(S_CENSUS) + '!E2:E&"/"&' + q(S_CENSUS) + '!F2:F,' +
+      q(S_CENSUS) + '!C2:C,' +
+      q(S_CENSUS) + '!G2:G,' +
+      q(S_CENSUS) + '!H2:H' +
+      '}, IFERROR(DATEVALUE(' + q(S_CENSUS) + '!A2:A), ' + q(S_CENSUS) + '!A2:A) <= TODAY(), ' +
+      q(S_CENSUS) + '!J2:J=TRUE, IF(' +
+        q(S_CENSUS) + '!B2:B = "", TRUE, IFERROR(DATEVALUE(' + q(S_CENSUS) + '!B2:B), ' + q(S_CENSUS) + '!B2:B) >= TODAY()' +
+      '))';
+    const cell = dailySheet.getRange("A2");
+    if (!cell.getValue()) cell.setFormula(dailyFormula);
+  }
+
+  // ---------- Daily_Summary per-ward formulas ----------
+  const summary = ss.getSheetByName(S_SUMMARY);
+  if (summary) {
+    const lastRow = summary.getLastRow();
+    if (lastRow >= 2) {
+
+      // Add header for Discharges Today (column E) if blank
+      try {
+        if (!summary.getRange("E1").getValue()) {
+          summary.getRange("E1").setValue("Discharges Today");
+        }
+      } catch (e) {
+        // ignore if sheet structure differs
+      }
+
+      const colA = summary.getRange(2,1,lastRow-1,1).getValues();
+      for (let i=0;i<colA.length;i++){
+        const r = 2 + i;
+        const bCell = summary.getRange(r,2); // M
+        const cCell = summary.getRange(r,3); // F
+        const dCell = summary.getRange(r,4); // Total
+        const eCell = summary.getRange(r,5); // Discharges Today
+
+        if (!bCell.getValue()) {
+          bCell.setFormula('=COUNTIFS(' + q(S_CENSUS) + '!G:G,$A' + r + ',' + q(S_CENSUS) + '!F:F,"M",' + q(S_CENSUS) + '!J:J,TRUE)');
+        }
+        if (!cCell.getValue()) {
+          cCell.setFormula('=COUNTIFS(' + q(S_CENSUS) + '!G:G,$A' + r + ',' + q(S_CENSUS) + '!F:F,"F",' + q(S_CENSUS) + '!J:J,TRUE)');
+        }
+        if (!dCell.getValue()) {
+          dCell.setFormula('=B' + r + '+C' + r);
+        }
+
+        // Discharges today by ward (counts DOD in column B of census)
+        // Use a range-based test (>=TODAY and <TODAY()+1) to avoid time-of-day mismatches.
+        try {
+          if (!eCell.getValue()) {
+            eCell.setFormula(
+              '=COUNTIFS(' +
+              q(S_CENSUS) + '!G:G,$A' + r + ',' +
+              q(S_CENSUS) + '!B:B,">="&TODAY(),' +
+              q(S_CENSUS) + '!B:B,"<"&TODAY()+1' +
+              ')'
+            );
+          }
+        } catch (e) {
+          // ignore if cannot write
+        }
+      }
+    }
+
+    // ---------- Admissions today & breakdown (Casualty/OPD/Transfer) ----------
+    // We place labels in F2:F6 and formulas in G2:G6 if blank.
+    try {
+      if (!summary.getRange("F2").getValue()) summary.getRange("F2").setValue("Admissions Today");
+      if (!summary.getRange("F3").getValue()) summary.getRange("F3").setValue("Casualty");
+      if (!summary.getRange("F4").getValue()) summary.getRange("F4").setValue("OPD");
+      if (!summary.getRange("F5").getValue()) summary.getRange("F5").setValue("Transfer");
+      if (!summary.getRange("F6").getValue()) summary.getRange("F6").setValue("Discharges Today");
+
+      if (!summary.getRange("G2").getValue()) {
+        summary.getRange("G2").setFormula('=COUNTIFS(' + q(S_CENSUS) + '!A:A,TODAY())');
+      }
+      if (!summary.getRange("G3").getValue()) {
+        summary.getRange("G3").setFormula('=COUNTIFS(' + q(S_CENSUS) + '!A:A,TODAY(),' + q(S_CENSUS) + '!K:K,"Casualty")');
+      }
+      if (!summary.getRange("G4").getValue()) {
+        summary.getRange("G4").setFormula('=COUNTIFS(' + q(S_CENSUS) + '!A:A,TODAY(),' + q(S_CENSUS) + '!K:K,"OPD")');
+      }
+      if (!summary.getRange("G5").getValue()) {
+        summary.getRange("G5").setFormula('=COUNTIFS(' + q(S_CENSUS) + '!A:A,TODAY(),' + q(S_CENSUS) + '!K:K,"Transfer")');
+      }
+      // Overall discharges today (counts DOD = today) — range-based to avoid time mismatch
+      if (!summary.getRange("G6").getValue()) {
+        summary.getRange("G6").setFormula('=COUNTIFS(' + q(S_CENSUS) + '!B:B,">="&TODAY(),' + q(S_CENSUS) + '!B:B,"<"&TODAY()+1)');
+      }
+    } catch (e) {
+      // ignore if sheet layout differs
+      console.log("Could not write admissions/discharges formulas to summary: " + e);
+    }
+  }
+
+  // ---------- Monthly & Yearly (if present) ----------
+  const monthly = ss.getSheetByName("Monthly_Census");
+  if (monthly) {
+    const mr = monthly.getLastRow();
+    if (mr >= 2) {
+      const colB = monthly.getRange(2,2,mr-1,1).getValues();
+      for (let i=0;i<colB.length;i++){
+        const r = 2 + i;
+        if (!monthly.getRange(r,3).getValue()) {
+          monthly.getRange(r,3).setFormula('=COUNTIFS(' + q(S_CENSUS) + '!G:G,$B' + r + ',' + q(S_CENSUS) + '!A:A,">="&EOMONTH(TODAY(),-1)+1,' + q(S_CENSUS) + '!A:A,"<="&EOMONTH(TODAY(),0))');
+        }
+        if (!monthly.getRange(r,4).getValue()) {
+          monthly.getRange(r,4).setFormula('=COUNTIFS(' + q(S_CENSUS) + '!G:G,$B' + r + ',' + q(S_CENSUS) + '!F:F,"M",' + q(S_CENSUS) + '!A:A,">="&EOMONTH(TODAY(),-1)+1,' + q(S_CENSUS) + '!A:A,"<="&EOMONTH(TODAY(),0))');
+        }
+        if (!monthly.getRange(r,5).getValue()) {
+          monthly.getRange(r,5).setFormula('=COUNTIFS(' + q(S_CENSUS) + '!G:G,$B' + r + ',' + q(S_CENSUS) + '!F:F,"F",' + q(S_CENSUS) + '!A:A,">="&EOMONTH(TODAY(),-1)+1,' + q(S_CENSUS) + '!A:A,"<="&EOMONTH(TODAY(),0))');
+        }
+        if (!monthly.getRange(r,6).getValue()) {
+          monthly.getRange(r,6).setFormula('=COUNTIFS(' + q(S_CENSUS) + '!G:G,$B' + r + ',' + q(S_CENSUS) + '!I:I,"Death",' + q(S_CENSUS) + '!A:A,">="&EOMONTH(TODAY(),-1)+1,' + q(S_CENSUS) + '!A:A,"<="&EOMONTH(TODAY(),0))');
+        }
+      }
+    }
+  }
+
+  const yearly = ss.getSheetByName("Yearly_Census");
+  if (yearly) {
+    const yr = yearly.getLastRow();
+    if (yr >= 2) {
+      const colB = yearly.getRange(2,2,yr-1,1).getValues();
+      for (let i=0;i<colB.length;i++){
+        const r = 2 + i;
+        if (!yearly.getRange(r,3).getValue()) {
+          yearly.getRange(r,3).setFormula('=COUNTIFS(' + q(S_CENSUS) + '!G:G,$B' + r + ',' + q(S_CENSUS) + '!A:A,">="&DATE(YEAR(TODAY()),1,1),' + q(S_CENSUS) + '!A:A,"<="&DATE(YEAR(TODAY()),12,31))');
+        }
+        if (!yearly.getRange(r,4).getValue()) {
+          yearly.getRange(r,4).setFormula('=COUNTIFS(' + q(S_CENSUS) + '!G:G,$B' + r + ',' + q(S_CENSUS) + '!F:F,"M",' + q(S_CENSUS) + '!A:A,">="&DATE(YEAR(TODAY()),1,1),' + q(S_CENSUS) + '!A:A,"<="&DATE(YEAR(TODAY()),12,31))');
+        }
+        if (!yearly.getRange(r,5).getValue()) {
+          yearly.getRange(r,5).setFormula('=COUNTIFS(' + q(S_CENSUS) + '!G:G,$B' + r + ',' + q(S_CENSUS) + '!F:F,"F",' + q(S_CENSUS) + '!A:A,">="&DATE(YEAR(TODAY()),1,1),' + q(S_CENSUS) + '!A:A,"<="&DATE(YEAR(TODAY()),12,31))');
+        }
+        if (!yearly.getRange(r,6).getValue()) {
+          yearly.getRange(r,6).setFormula('=COUNTIFS(' + q(S_CENSUS) + '!G:G,$B' + r + ',' + q(S_CENSUS) + '!I:I,"Death",' + q(S_CENSUS) + '!A:A,">="&DATE(YEAR(TODAY()),1,1),' + q(S_CENSUS) + '!A:A,"<="&DATE(YEAR(TODAY()),12,31))');
+        }
+      }
+    }
+  }
+
+  SpreadsheetApp.flush();
+}
+
+/* -------------------------
+   Time-driven wrapper
+   ------------------------- */
+function autoBackfillFormulas() {
+  applyFormulas();
+}
+
+/* -------------------------
+   Generate Today's Todos WhatsApp
+   ------------------------- */
+function sendTodayTodosWhatsApp() {
+  generateWhatsAppLink_(true);
+}
+
+/* -------------------------
+   Helper: build ward-wise map from bucket
+   bucket structure expected: { key -> { patient, ward, tasks:[{task,priority}] } }
+   returns: { ward -> [ { patient, tasks: [...] } ] }
+   ------------------------- */
+function bucketToWardMap(bucket) {
+  const wardMap = {};
+  Object.keys(bucket).forEach(k => {
+    const p = bucket[k];
+    const ward = p.ward || "Unknown";
+    if (!wardMap[ward]) wardMap[ward] = [];
+    // Merge if same patient already present (avoid duplicates)
+    const existingIndex = wardMap[ward].findIndex(x => normalizeName(x.patient) === normalizeName(p.patient));
+    if (existingIndex === -1) {
+      wardMap[ward].push({ patient: p.patient, tasks: p.tasks.slice() });
+    } else {
+      wardMap[ward][existingIndex].tasks = wardMap[ward][existingIndex].tasks.concat(p.tasks);
+    }
+  });
+  return wardMap;
+}
+
+function generateWardThenStatusMessage(dueToday, dueTomorrow, overdue) {
+  const tz = Session.getScriptTimeZone() || "Asia/Kolkata";
+  let msg = "🩺 *Reports – Ward Wise Status*\n";
+  msg += "📅 " + Utilities.formatDate(new Date(), tz, "dd MMM yyyy") + "\n\n";
+
+  // Collect all wards
+  const wardSet = new Set();
+  [dueToday, dueTomorrow, overdue].forEach(bucket => {
+    Object.values(bucket).forEach(p => wardSet.add(p.ward || "Unknown"));
+  });
+
+  if (wardSet.size === 0) {
+    msg += "No pending reports 👍";
+    return msg;
+  }
+
+  // Helper: consolidate bucket by ward → patient
+  function buildWardPatientMap(bucket, ward) {
+    const map = {};
+    Object.values(bucket)
+      .filter(p => p.ward === ward)
+      .forEach(p => {
+        const key = normalizeName(p.patient);
+        if (!map[key]) {
+          map[key] = { patient: p.patient, tasks: [] };
+        }
+        map[key].tasks = map[key].tasks.concat(p.tasks);
+      });
+    return map;
+  }
+
+  wardSet.forEach(ward => {
+    msg += `*${ward}*\n`;
+
+    function append(label, bucket) {
+      const patientMap = buildWardPatientMap(bucket, ward);
+      const patients = Object.values(patientMap);
+
+      msg += `  ${label}:\n`;
+      if (patients.length === 0) {
+        msg += "    • None\n";
+        return;
+      }
+
+      patients.forEach(p => {
+        msg += `    • ${p.patient}\n`;
+        p.tasks.forEach(t => {
+          msg += `        – ${t.task} [${t.priority}]\n`;
+        });
+      });
+    }
+
+    append("🟠 Due Today", dueToday);
+    append("🟡 Due Tomorrow", dueTomorrow);
+    append("🔴 Overdue", overdue);
+
+    msg += "\n";
+  });
+
+  return msg;
+}
+
+/* -------------------------
+   Generate ward-wise reports message (for G3)
+   ------------------------- */
+function generateWardWiseReportsMessage(dueToday, dueTomorrow, overdue) {
+  const today = new Date();
+  let message = "🩺 *Reports Due (Ward-wise)*\n";
+  message += "📅 " + Utilities.formatDate(today, Session.getScriptTimeZone() || "Asia/Kolkata", "dd MMM yyyy") + "\n\n";
+
+  function appendSection(title, bucket) {
+    message += `*${title}*\n`;
+    const wardMap = bucketToWardMap(bucket);
+    const wards = Object.keys(wardMap);
+    if (wards.length === 0) {
+      message += "None 👍\n\n";
+      return;
+    }
+    wards.forEach(ward => {
+      message += `\n*${ward}*\n`;
+      wardMap[ward].forEach((p, idx) => {
+        message += ` ${idx+1}. ${p.patient}\n`;
+        p.tasks.forEach(t => {
+          message += `    • ${t.task} [${t.priority}]\n`;
+        });
+      });
+      message += "\n";
+    });
+  }
+
+  appendSection("🟠 Reports Due Today", dueToday);
+  appendSection("🟡 Reports Due Tomorrow", dueTomorrow);
+  appendSection("🔴 Overdue Reports", overdue);
+
+  return message;
+}
+
+/* -------------------------
+   generateWhatsAppLink_
+   - builds the original daily summary (G2)
+   - also creates the ward-wise reports button/link (G3)
+   - and ward→status (G4)
+   ------------------------- */
+function generateWhatsAppLink_(showAlert) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const todoSheet = ss.getSheetByName(S_TODO);
+  const master = ss.getSheetByName(S_MASTER);
+  if (!todoSheet || !master) return;
+
+  const censusLookup = buildCensusLookup_();
+
+  const today = new Date();
+  const todayStr = Utilities.formatDate(today, Session.getScriptTimeZone() || "Asia/Kolkata", "yyyyMMdd");
+  const tomorrow = new Date(today); tomorrow.setDate(today.getDate() + 1);
+  const tomorrowStr = Utilities.formatDate(tomorrow, Session.getScriptTimeZone() || "Asia/Kolkata", "yyyyMMdd");
+
+  let message = "🩺 *Daily Ward Summary*\n";
+  message += "📅 " + Utilities.formatDate(today, Session.getScriptTimeZone() || "Asia/Kolkata", "dd MMM yyyy") + "\n\n";
+
+  // 1. Today's To-dos
+  let wardMap = {};
+  if (todoSheet.getLastRow() > 1) {
+    const todoData = todoSheet.getRange(2,1,todoSheet.getLastRow()-1,5).getValues();
+    todoData.forEach(r => {
+      const [patient, ward, task, priority, notes] = r;
+      if (!patient || !task) return;
+      if (!wardMap[ward]) wardMap[ward] = {};
+      if (!wardMap[ward][patient]) wardMap[ward][patient] = [];
+      wardMap[ward][patient].push({ task, priority, notes });
+    });
+  }
+
+  message += "*🟢 Today's To-Dos*\n";
+  if (Object.keys(wardMap).length === 0) {
+    message += "No pending tasks 👍\n\n";
+  } else {
+    Object.keys(wardMap).forEach(ward => {
+      message += `\n*${ward}*\n`;
+      Object.keys(wardMap[ward]).forEach((patient, idx) => {
+        message += ` ${idx + 1}. ${patient}\n`;
+        wardMap[ward][patient].forEach(item => {
+          message += `    • ${item.task} [${item.priority}]\n`;
+          if (item.notes) message += `      Note: ${item.notes}\n`;
+        });
+      });
+    });
+    message += "\n";
+  }
+
+  // 2. Investigations from Master_Log
+  const lastRow = master.getLastRow();
+  if (lastRow < 2) {
+    todoSheet.getRange("G2").setValue("");
+    todoSheet.getRange("G3").setValue("");
+    todoSheet.getRange("G4").setValue("");
+    if (showAlert) safeAlert_("WhatsApp Daily Summary ready (no investigations).");
+    return;
+  }
+  const masterData = master.getRange(2,1,lastRow-1,14).getValues();
+
+  // Bins keyed by unique patient key (IP or name+ward)
+  let dueToday = {};
+  let dueTomorrow = {};
+  let overdue = {};
+  let dischargedPendingRows = [];
+
+  masterData.forEach(r => {
+    const patient = r[1] || "";
+    const ip = r[2] ? r[2].toString().trim() : "";
+    const ward = r[3] || "";
+    const type = r[4] || "";
+    const task = r[5] || "";
+    const priority = r[6] || "";
+    const expected = r[8];
+    const statusRaw = r[9];
+
+    if (!type || type.toString().trim().toLowerCase() !== "investigation") return;
+
+    const isPending = isStatusPending(statusRaw);
+    if (!isPending) return;
+
+    const expStr = formatDateForCompare(expected);
+    if (!expStr) return;
+
+    const admitted = isStillAdmitted_(ip, patient, ward, censusLookup);
+    if (!admitted) {
+      dischargedPendingRows.push({ patient, ip, ward, type, task, priority, expected, statusRaw });
+      return;
+    }
+
+    const nameKey = normalizeName(patient);
+    const key = ip ? `IP:${ip}` : `NAME:${nameKey}|WARD:${ward}`;
+
+    let bucket = null;
+    if (expStr === todayStr) bucket = dueToday;
+    else if (expStr === tomorrowStr) bucket = dueTomorrow;
+    else if (expStr < todayStr) bucket = overdue;
+    else return;
+
+    if (!bucket[key]) bucket[key] = { patient: patient, ward: ward, tasks: [] };
+    bucket[key].tasks.push({ task, priority });
+  });
+
+  // Populate discharged pending sheet (rebuild)
+  if (dischargedPendingRows.length > 0) {
+    populateDischargedPending_();
+  } else {
+    const dSheet = ss.getSheetByName(S_DISCHARGED);
+    if (dSheet && dSheet.getLastRow() > 1) dSheet.getRange(2,1,dSheet.getLastRow()-1,dSheet.getLastColumn()).clearContent();
+  }
+
+  function appendGroupedSection(title, bucket) {
+    message += title + "\n";
+    const keys = Object.keys(bucket);
+    if (keys.length === 0) {
+      message += "None 👍\n\n";
+      return;
+    }
+    keys.forEach((k, idx) => {
+      const p = bucket[k];
+      message += ` ${idx + 1}. ${p.patient} (${p.ward})\n`;
+      p.tasks.forEach(t => {
+        message += `    • ${t.task} [${t.priority}]\n`;
+      });
+    });
+    message += "\n";
+  }
+
+  appendGroupedSection("*🟠 Reports Due Today*", dueToday);
+  appendGroupedSection("*🟡 Reports Due Tomorrow*", dueTomorrow);
+  appendGroupedSection("*🔴 Overdue Reports*", overdue);
+
+  // Original daily summary link in G2
+  const whatsappUrl = "https://wa.me/?text=" + encodeURIComponent(message);
+  todoSheet.getRange("G2").setFormula(`=HYPERLINK("${whatsappUrl}","📲 Send Daily Summary")`);
+
+  // --- NEW: create ward-wise reports message and link in G3 ---
+  try {
+    const wardWiseMsg = generateWardWiseReportsMessage(dueToday, dueTomorrow, overdue);
+    const wardWiseUrl = "https://wa.me/?text=" + encodeURIComponent(wardWiseMsg);
+    todoSheet.getRange("G3").setFormula(`=HYPERLINK("${wardWiseUrl}","📲 Send Reports (Ward-wise)")`);
+  } catch (e) {
+    console.log("Could not build ward-wise reports link: " + e);
+    try { todoSheet.getRange("G3").clearContent(); } catch (ex) {}
+  }
+
+  // --- NEW: Ward → Due Today / Tomorrow / Overdue (G4) ---
+  try {
+    const wardStatusMsg = generateWardThenStatusMessage(dueToday, dueTomorrow, overdue);
+    const wardStatusUrl = "https://wa.me/?text=" + encodeURIComponent(wardStatusMsg);
+    todoSheet.getRange("G4").setFormula(`=HYPERLINK("${wardStatusUrl}","📲 Send Reports (Ward → Status)")`);
+  } catch (e) {
+    console.log("Could not build ward-status reports link:", e);
+    try { todoSheet.getRange("G4").clearContent(); } catch (_) {}
+  }
+
+  if (showAlert) safeAlert_("WhatsApp Daily Summary ready.\nTap the link in G2 to send.\nTap the link in G3 to send ward-wise reports.");
+}
+
+/* -------------------------
+   Census WhatsApp functions
+   (now computes admissions-today directly from census for robustness)
+   NOTE: Admin Census WhatsApp link is now written into Daily_Summary!H2
+   ------------------------- */
+function sendAdminCensus(showAlert = true) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const summary = ss.getSheetByName(S_SUMMARY);
+  if (!summary) return;
+
+  SpreadsheetApp.flush();
+  Utilities.sleep(300);
+
+  const todayKey = todayYYYYMMDD();
+  // Try to compute admissions counts directly from the census sheet
+  let totalAdmissionsToday = 0;
+  let casualty = 0;
+  let opd = 0;
+  let transfer = 0;
+  let dischargesToday = 0;
+
+  const census = ss.getSheetByName(S_CENSUS);
+  if (census && census.getLastRow() >= 2) {
+    const crows = census.getRange(2,1,census.getLastRow()-1,11).getValues(); // A:K
+    crows.forEach(r => {
+      const doa = r[0];
+      const dod = r[1];
+      const src = r[10] ? r[10].toString().trim().toLowerCase() : "";
+      const doaKey = formatDateForCompare(doa);
+      const dodKey = formatDateForCompare(dod);
+      if (doaKey === todayKey) {
+        totalAdmissionsToday++;
+        if (src === "casualty") casualty++;
+        else if (src === "opd") opd++;
+        else if (src === "transfer") transfer++;
+      }
+      if (dodKey === todayKey) {
+        dischargesToday++;
+      }
+    });
+  } else {
+    // fallback to reading summary formulas if present (less reliable)
+    try {
+      totalAdmissionsToday = Number(summary.getRange("G2").getDisplayValue()) || 0;
+      casualty = Number(summary.getRange("G3").getDisplayValue()) || 0;
+      opd = Number(summary.getRange("G4").getDisplayValue()) || 0;
+      transfer = Number(summary.getRange("G5").getDisplayValue()) || 0;
+      dischargesToday = Number(summary.getRange("G6").getDisplayValue()) || 0;
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  let msg = "🏥 *Daily Ward Census*\n";
+  msg += "📅 " + Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "Asia/Kolkata", "dd MMM yyyy") + "\n\n";
+
+  // Build ward lines from summary (includes discharges column E)
+  const lastRow = summary.getLastRow();
+  if (lastRow >= 2) {
+    const data = summary.getRange(2,1,lastRow-1,5).getDisplayValues();
+    let total = 0;
+    let totalDischarges = 0;
+    data.forEach(r => {
+      const ward = r[0];
+      const m = Number(r[1]) || 0;
+      const f = Number(r[2]) || 0;
+      const t = Number(r[3]) || 0;
+      const d = Number(r[4]) || 0;
+      if (!ward) return;
+      msg += `${ward}: ${t} (M:${m} F:${f}) | Disch: ${d}\n`;
+      total += t;
+      totalDischarges += d;
+    });
+    msg += `\nTotal Inpatients: ${total}\n`;
+    msg += `Total Discharges Today: ${totalDischarges}\n\n`;
+  }
+
+  // Append admissions today summary computed directly
+  msg += "📥 *Admissions Today*\n";
+  msg += `Total: ${totalAdmissionsToday}\n`;
+  msg += `Casualty: ${casualty}\n`;
+  msg += `OPD: ${opd}\n`;
+  msg += `Transfer: ${transfer}\n`;
+
+  // Put the Admin Census WhatsApp link into Daily_Summary!H2 (not G2)
+  const url = "https://wa.me/?text=" + encodeURIComponent(msg);
+  try {
+    summary.getRange("H2").setFormula(`=HYPERLINK("${url}","📲 Send Admin Census")`);
+  } catch (e) {
+    // in case H2 is not writable, try G2 as fallback (rare)
+    try { summary.getRange("G2").setFormula(`=HYPERLINK("${url}","📲 Send Admin Census")`); } catch (_) {}
+  }
+
+  if (showAlert) safeAlert_("Admin Census WhatsApp message is ready.\nTap link in Daily_Summary H2 to send.");
+}
+
+/* -------------------------
+   Detailed Census (existing)
+   ------------------------- */
+function sendDetailedCensus(showAlert = true) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const daily = ss.getSheetByName(S_DAILY);
+  if (!daily) return;
+
+  let msg = "🏥 *Daily Ward Census – Detailed*\n";
+  msg += "📅 " + Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "Asia/Kolkata", "dd MMM yyyy") + "\n\n";
+
+  const lastRow = daily.getLastRow();
+  if (lastRow < 2) {
+    msg += "No patients admitted today.";
+  } else {
+    const data = daily.getRange(2,1,lastRow-1,5).getValues();
+    const wardMap = {};
+    data.forEach(r => {
+      const [name, ageSex, ip, ward, dx] = r;
+      if (!name || !ward) return;
+      if (!wardMap[ward]) wardMap[ward] = [];
+      wardMap[ward].push({ name, ageSex, dx });
+    });
+
+    Object.keys(wardMap).forEach(ward => {
+      msg += `*${ward}*\n`;
+      wardMap[ward].forEach((p, i) => {
+        msg += `${i+1}. ${p.name}, ${p.ageSex} – ${p.dx}\n`;
+      });
+      msg += "\n";
+    });
+  }
+
+  const url = "https://wa.me/?text=" + encodeURIComponent(msg);
+  daily.getRange("G1").setFormula(`=HYPERLINK("${url}","📲 Send Detailed Census")`);
+
+  if (showAlert) safeAlert_("Detailed Census WhatsApp message is ready.\nTap link in G1 to send.");
+}
+
+/* -------------------------
+   🆕 Detailed Discharges (by ward) — new function
+   reads Ward_Census_Master A:K
+   columns assumed:
+   A DOA, B DOD, C IP, D Name, E Age, F Sex, G Ward, H Dx, I Outcome, J Active, K Admission_Source
+   ------------------------- */
+function sendDetailedDischarges(showAlert = true) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const census = ss.getSheetByName(S_CENSUS);
+  const daily = ss.getSheetByName(S_DAILY);
+  if (!census || !daily) return;
+
+  try {
+    const lastRow = census.getLastRow();
+    if (lastRow < 2) {
+      // clear link if present
+      try { daily.getRange("G2").clearContent(); } catch (_) {}
+      if (showAlert) safeAlert_("No discharges found for today.");
+      return;
+    }
+
+    const rows = census.getRange(2,1,lastRow-1,11).getValues(); // A:K
+    const todayKey = todayYYYYMMDD();
+
+    const wardMap = {};
+    let total = 0;
+
+    rows.forEach(r => {
+      const dodKey = formatDateForCompare(r[1]); // B
+      if (dodKey !== todayKey) return;
+
+      const ip = r[2] ? r[2].toString().trim() : "";
+      const name = r[3] ? r[3].toString().trim() : "";
+      const age = r[4] ? r[4].toString().trim() : "";
+      const sex = r[5] ? r[5].toString().trim() : "";
+      const ward = r[6] ? r[6].toString().trim() : "Unknown";
+      const dx = r[7] ? r[7].toString().trim() : "";
+
+      const ageSex = (age || sex) ? `${age || ""}${age && sex ? "/" : ""}${sex || ""}` : "";
+
+      if (!wardMap[ward]) wardMap[ward] = [];
+      wardMap[ward].push({ name, ageSex, ip, dx });
+      total++;
+    });
+
+    let msg = "🏥 *Discharges – Ward Wise (Detailed)*\n";
+    msg += "📅 " + Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "Asia/Kolkata", "dd MMM yyyy") + "\n\n";
+
+    if (total === 0) {
+      msg += "No discharges today 👍";
+    } else {
+      Object.keys(wardMap).forEach(ward => {
+        msg += `*${ward}*\n`;
+        wardMap[ward].forEach((p, i) => {
+          const ipPart = p.ip ? `, ${p.ip}` : "";
+          const ageSexPart = p.ageSex ? `${p.ageSex}` : "";
+          const dxPart = p.dx ? ` – ${p.dx}` : "";
+          const middle = ageSexPart ? `, ${ageSexPart}` : "";
+          msg += `${i+1}. ${p.name}${ipPart}${middle}${dxPart}\n`;
+        });
+        msg += "\n";
+      });
+      msg += `Total Discharges Today: ${total}\n`;
+    }
+
+    const url = "https://wa.me/?text=" + encodeURIComponent(msg);
+    daily.getRange("G2").setFormula(`=HYPERLINK("${url}","📲 Send Detailed Discharges")`);
+
+    if (showAlert) safeAlert_("Detailed Discharges WhatsApp message is ready.\nTap link in G2 to send.");
+  } catch (err) {
+    console.error("Error building detailed discharges:", err);
+    try { daily.getRange("G2").clearContent(); } catch (_) {}
+  }
+}
+
+/* -------------------------
+   onEdit handler (merged & safe)
+   ------------------------- */
+function onEdit(e) {
+  if (!e) return;
+  const range = e.range;
+  const sheet = range.getSheet();
+  const sheetName = sheet.getName();
+  const row = range.getRow();
+  const col = range.getColumn();
+  const a1 = range.getA1Notation();
+
+  if (sheetName === S_DISCHARGED) return;
+
+  // Auto-fill DOD when Outcome changed in census (col I = 9)
+  if (sheetName === S_CENSUS && col === 9 && row > 1) {
+    const outcome = (range.getValue() || "").toString().trim();
+    if (outcome === "Discharged" || outcome === "Death") {
+      const dodCell = sheet.getRange(row, 2); // column B
+      if (!dodCell.getValue()) {
+        // write date-only (midnight) to avoid time-of-day mismatches with COUNTIFS(TODAY())
+        const d = new Date();
+        d.setHours(0,0,0,0);
+        dodCell.setValue(d);
+        return;
+      }
+    }
+  }
+
+  // Ignore edits done to hyperlink cells written by script
+  for (let i=0;i<LINK_CELLS.length;i++){
+    const lc = LINK_CELLS[i];
+    if (lc.sheet === sheetName && lc.a1 === a1) return;
+  }
+
+  const allowedSheets = [S_MASTER, S_TODO, S_CENSUS, S_DAILY, S_SUMMARY];
+  if (!allowedSheets.includes(sheetName)) return;
+
+  if ((sheetName === S_MASTER || sheetName === S_CENSUS) && row === 1) return;
+
+  try {
+    applyFormulas();
+    populateDischargedPending_();
+  } catch (err) {
+    console.error("Error updating after edit:", err);
+  }
+
+  try {
+    generateWhatsAppLink_(false);
+    sendAdminCensus(false);
+    sendDetailedCensus(false);
+    sendDetailedDischarges(false);
+  } catch (err) {
+    console.error("Error refreshing links onEdit:", err);
+  }
+}
+
+/* -------------------------
+   Initializer
+   ------------------------- */
+function initializeAll() {
+  applyFormulas();
+  populateDischargedPending_();
+  generateWhatsAppLink_(false);
+  sendAdminCensus(false);
+  sendDetailedCensus(false);
+  sendDetailedDischarges(false);
+  safeAlert_("Initialization complete. Formulas applied and WhatsApp links created in the sheets.");
+}
