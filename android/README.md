@@ -1,44 +1,59 @@
 # Ward Manager Android app
 
-Native Android application (Kotlin + Jetpack Compose) for the Ward Management System. It reads the existing Google Sheets workbook through a Google Apps Script Web App API.
+Native Android application (Kotlin + Jetpack Compose) for a **single-device, offline Ward Management workflow**.
+
+## Data architecture
+
+- Excel `.xlsx` is the import/export interchange format.
+- The app imports worksheet data into a private local JSON-backed database in app storage.
+- Ward screens read from the local database; no network connection is required.
+- Export creates a new Excel workbook containing the locally stored worksheets and rows.
+- Original worksheet names and column headers are retained where possible.
+- X-ray images remain in the app-private `xray_archive/` directory and are not embedded in the Excel workbook.
 
 ## Current app modules
+
 - Home dashboard with inpatient and pending-report counts
 - Patient register with search and ward filtering
 - Investigation tracker with search and status display
 - Current census view
 - Ward distribution report view
-- Offline patient-linked X-ray archive: import images from the Android picker, store private local copies, record date/view/notes, browse serial studies chronologically, preview and delete
-- Configurable Apps Script URL and access token
+- Patient-linked X-ray archive: import images from Android picker, store private local copies, record date/view/notes, browse serial studies chronologically, preview and delete
+- Excel import and export through Android's system document picker
+- Persistent local workbook data between app launches
+
+## Import / export workflow
+
+1. Open **Settings** in Ward Manager.
+2. Choose **Import Excel workbook** and select an `.xlsx` file.
+3. The app reads all accessible worksheets and stores their rows locally.
+4. Use the app offline. The imported workbook is not modified in place.
+5. Choose **Export Excel workbook** to create a new `.xlsx` backup.
+
+The XLSX reader supports ordinary worksheet cell values, shared strings and inline strings. Export writes plain cell values as inline strings. Formatting, formulas, charts, macros, comments, images and Excel tables are not preserved. Formula cells are imported using their cached displayed value when present.
+
+## Expected worksheet names
+
+The app currently maps these known worksheet names when present:
+
+- `Ward_Census_Master` or fallback `Patient_Register`: patient register / census
+- `Master_Log` or fallback `Investigations`: investigation and task tracker
+
+Other worksheets are retained during import/export, even if they are not yet shown in a dedicated screen. Column names are used as supplied; the app does not rename the user's headers.
 
 ## Build
+
 1. Open the `android/` directory in Android Studio (Koala or newer).
 2. Use JDK 17 and install Android SDK 35.
 3. Sync Gradle.
 4. Build > Build APK(s).
 
-## Connect Google Sheets
-1. Open the spreadsheet linked to the existing Ward Management System.
-2. In Extensions > Apps Script, add the contents of `backend/AndroidApi.gs`.
-3. In Apps Script Project Settings > Script properties, add `WARD_APP_TOKEN` with a long random value.
-4. Deploy > New deployment > Web app. Execute as the spreadsheet owner; restrict access to the intended users/organization wherever possible.
-5. Copy the deployment URL.
-6. In the app, open Settings and enter the Web App URL and the same access token.
+GitHub Actions builds a debug APK on changes under `android/`.
 
-The API reads the existing sheets and their first-row headers. It does not replace or rename the current workbook tabs.
+## Data safety and limitations
 
-## Sheet mapping
-- Census: `Ward_Census_Master`
-- Patient task / investigation log: `Master_Log`
-- To-do list: `Today_ToDo`
-- Culture tracking: `Culture_Tracker`
-- Pending reports: `Pending_Reports`
-
-## X-ray archive (initial local-storage stage)
-
-The X-ray archive is a separate tab in the Android app. It uses the synced patient register to associate each image with a patient (IP number, with patient name as a fallback). Images are copied into the app's private internal storage under `files/xray_archive/`; metadata is kept in a local JSON index. Images can be added, searched, previewed and deleted while offline. The initial version does not upload X-rays to Google Drive or sync them between phones. Images and the index are removed if the app is uninstalled or its app data is cleared; implement a controlled encrypted backup/export before relying on this as the sole archive.
-
-The archive follows the X-ray repository's clinical workflow (patient-linked serial studies, date, AP/PA/Lateral view and notes), while using local Android storage first. Android's system document picker is used for user-selected images, avoiding broad storage permissions.
-
-## Important
-This first Android implementation is a read-focused companion. It does not yet write clinical records, mark results complete, create admissions, generate PDF/Excel exports, or send WhatsApp messages from the app. Those write/report flows should be added after validating the workbook headers and deployment access. Do not put real patient data into a public test deployment. Use a restricted deployment and secure token handling; a token embedded in a distributed APK can be extracted, so production use should move authentication to per-user identity / a protected backend.
+- This is a **single-device local-storage build**. There is no automatic multi-phone synchronisation.
+- Imported records are stored in app-private storage. Uninstalling the app or clearing its data removes the local database and X-ray archive.
+- Export the workbook regularly and back up X-ray images separately; the workbook export does not include X-ray image files.
+- The current screens are primarily read-focused. Full patient CRUD, admission/discharge workflows, investigation status editing, audit history, encrypted backup/restore and in-app report generation remain follow-up implementation work.
+- Use synthetic data for testing until access controls, encryption, audit logging, backup and clinical validation are completed. Do not treat this initial build as a production clinical record system.
