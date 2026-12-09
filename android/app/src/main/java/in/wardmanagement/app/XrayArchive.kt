@@ -136,8 +136,14 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     var preview by remember { mutableStateOf<LocalXray?>(null) }
     var confirmDelete by remember { mutableStateOf<LocalXray?>(null) }
 
-    fun patientName(p: Map<String, String>) = p["Patient"] ?: p["Name"] ?: "Unnamed patient"
-    fun patientIp(p: Map<String, String>) = p["IP_No"] ?: p["IP"] ?: ""
+    fun field(p: Map<String, String>, vararg aliases: String): String {
+        val wanted = aliases.map { it.lowercase().replace(Regex("[^a-z0-9]"), "") }.toSet()
+        return p.entries.firstOrNull { (key, value) ->
+            key.lowercase().replace(Regex("[^a-z0-9]"), "") in wanted && value.isNotBlank()
+        }?.value.orEmpty()
+    }
+    fun patientName(p: Map<String, String>) = field(p, "Patient", "Patient Name", "Name", "Name of Patient", "Patient_Name").ifBlank { "Unnamed patient" }
+    fun patientIp(p: Map<String, String>) = field(p, "IP_No", "IP No", "IP Number", "IP", "Inpatient Number")
     fun patientKey(p: Map<String, String>) = patientIp(p).ifBlank { patientName(p) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -198,7 +204,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     Text(if (busy) "Saving image…" else "Choose X-ray image")
                 }
                 Text("Images are copied into this phone's private app storage. Include the archive in a separate backup before uninstalling or clearing app data.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
-                if (patientOptions.isEmpty()) Text("Connect Google Sheets and sync the patient register to select a patient.", color = Color(0xFFB45309), style = MaterialTheme.typography.bodySmall)
+                if (patientOptions.isEmpty()) Text("No patient records were detected in the imported workbook. Import the worksheet containing patient names and IP numbers (or a Patient / Name column).", color = Color(0xFFB45309), style = MaterialTheme.typography.bodySmall)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         }
