@@ -1,25 +1,60 @@
-name: Android build
+name: Ward Manager Android CI
+
 on:
   push:
-    paths: ["android/**", ".github/workflows/android.yml"]
+    branches: [ android-app ]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
   pull_request:
-    paths: ["android/**", ".github/workflows/android.yml"]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
   workflow_dispatch:
+
+# Cancel older builds for the same branch/PR instead of queuing several APK builds.
+concurrency:
+  group: ward-manager-android-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Install Android SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "platform-tools"
+
+      # Same builder toolchain used by the FlipDuplex Android workflow.
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
-      - name: Assemble debug APK
-        run: gradle -p android assembleDebug
-      - uses: actions/upload-artifact@v4
+          gradle-version: "8.13"
+          cache-read-only: false
+
+      - name: Build debug APK
+        run: gradle -p android --no-daemon --build-cache --parallel assembleDebug
+
+      - name: Run unit tests
+        run: gradle -p android --no-daemon --build-cache testDebugUnitTest
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
           name: ward-manager-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
