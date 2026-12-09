@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.Tab as MaterialTab
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -206,7 +207,7 @@ private fun PatientScreen(rows: List<Map<String,String>>) {
     Column {
         OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Search name / IP number") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
         Spacer(Modifier.height(8.dp))
-        ScrollableTabRow(selectedTabIndex = wards.indexOf(ward).coerceAtLeast(0), edgePadding = 0.dp) { wards.forEach { w -> Tab(ward == w, { ward = w }, text = { Text(w) }) } }
+        ScrollableTabRow(selectedTabIndex = wards.indexOf(ward).coerceAtLeast(0), edgePadding = 0.dp) { wards.forEach { w -> MaterialTab(selected = ward == w, onClick = { ward = w }, text = { Text(w) }) } }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
             items(filtered) { p ->
                 Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
