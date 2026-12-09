@@ -1,4 +1,4 @@
-package in.wardmanagement.app
+package com.wardmanagement.app
 
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
