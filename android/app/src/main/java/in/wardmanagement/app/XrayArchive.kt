@@ -564,8 +564,7 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 textureViewState.value?.post {
                     val view = textureViewState.value ?: return@post
-                    val fit = applyVideoFit(view, videoSize.width, videoSize.height, videoSize.unappliedRotationDegrees)
-                    if (fit != null) view.setTransform(fit)
+                    view.updateVideoSize(videoSize.width, videoSize.height, videoSize.unappliedRotationDegrees)
                 }
             }
         }
@@ -630,30 +629,32 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
                                     }
                                 }
                             )
-                            setOnTouchListener { view, event ->
-                                scaleDetector.onTouchEvent(event)
-                                when (event.actionMasked) {
-                                    MotionEvent.ACTION_DOWN -> {
-                                        lastX = event.x
-                                        lastY = event.y
-                                    }
-                                    MotionEvent.ACTION_MOVE -> {
-                                        if (event.pointerCount == 1 && !scaleDetector.isInProgress && zoom > 1f) {
-                                            val dx = event.x - lastX
-                                            val dy = event.y - lastY
-                                            imageMatrix.postTranslate(dx, dy)
-                                            setTransform(imageMatrix)
+                            init {
+                                setOnTouchListener { view, event ->
+                                    scaleDetector.onTouchEvent(event)
+                                    when (event.actionMasked) {
+                                        MotionEvent.ACTION_DOWN -> {
+                                            lastX = event.x
+                                            lastY = event.y
                                         }
-                                        lastX = event.x
-                                        lastY = event.y
+                                        MotionEvent.ACTION_MOVE -> {
+                                            if (event.pointerCount == 1 && !scaleDetector.isInProgress && zoom > 1f) {
+                                                val dx = event.x - lastX
+                                                val dy = event.y - lastY
+                                                imageMatrix.postTranslate(dx, dy)
+                                                setTransform(imageMatrix)
+                                            }
+                                            lastX = event.x
+                                            lastY = event.y
+                                        }
+                                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.performClick()
                                     }
-                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.performClick()
+                                    true
                                 }
-                                true
+                                player.setVideoTextureView(this)
+                                val currentSize = player.videoSize
+                                updateVideoSize(currentSize.width, currentSize.height, currentSize.unappliedRotationDegrees)
                             }
-                            player.setVideoTextureView(this)
-                            val currentSize = player.videoSize
-                            updateVideoSize(currentSize.width, currentSize.height, currentSize.unappliedRotationDegrees)
                         }
                     },
                     modifier = Modifier.fillMaxSize()
