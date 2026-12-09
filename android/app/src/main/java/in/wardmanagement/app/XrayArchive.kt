@@ -88,6 +88,7 @@ private class LocalXrayStore(private val context: Context) {
                 file.outputStream().use { target -> source.copyTo(target) }
             }
         }
+        require(file.exists() && file.length() > 0L) { "The selected image could not be copied to app storage" }
         val item = LocalXray(id, patientKey, patientName, ip, date, view, notes, file.absolutePath, file.name, System.currentTimeMillis())
         write(all().plus(item))
         return item
@@ -153,11 +154,12 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             error = null
             scope.launch {
                 try {
-                    withContext(Dispatchers.IO) {
+                    val saved = withContext(Dispatchers.IO) {
                         store.add(uri, patientKey(patient), patientName(patient), patientIp(patient), date, view, notes)
                     }
                     records = withContext(Dispatchers.IO) { store.all() }
                     notes = ""
+                    preview = saved
                 } catch (e: Exception) { error = e.message ?: "Could not save image" }
                 busy = false
             }
@@ -220,7 +222,8 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                             model = File(x.filePath),
                             contentDescription = "Chest X-ray for ${x.patientName}",
                             modifier = Modifier.fillMaxWidth().height(190.dp).clickable { preview = x },
-                            contentScale = ContentScale.Fit
+                            contentScale = ContentScale.Fit,
+                            onError = { error = "The X-ray was saved, but this image format could not be previewed. Try a JPG or PNG copy." }
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -256,7 +259,13 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             title = { Text("${x.patientName} • ${x.dateTaken}") },
             text = {
                 Column {
-                    AsyncImage(model = File(x.filePath), contentDescription = "Full chest X-ray", modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp), contentScale = ContentScale.Fit)
+                    AsyncImage(
+                        model = File(x.filePath),
+                        contentDescription = "Full chest X-ray",
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
+                        contentScale = ContentScale.Fit,
+                        onError = { error = "Image preview failed. The stored file may use an unsupported format; try JPG or PNG." }
+                    )
                     Text("${x.view} view  •  IP: ${x.ipNumber}", style = MaterialTheme.typography.labelSmall)
                     if (x.notes.isNotBlank()) Text(x.notes)
                 }
