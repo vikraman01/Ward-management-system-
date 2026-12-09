@@ -564,7 +564,8 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 textureViewState.value?.post {
                     val view = textureViewState.value ?: return@post
-                    applyVideoFit(view, videoSize.width, videoSize.height, videoSize.unappliedRotationDegrees)
+                    val fit = applyVideoFit(view, videoSize.width, videoSize.height, videoSize.unappliedRotationDegrees)
+                    if (fit != null) view.setTransform(fit)
                 }
             }
         }
@@ -591,8 +592,11 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
 
                             fun fitVideo() {
                                 if (videoWidth > 0 && videoHeight > 0 && width > 0 && height > 0) {
-                                    applyVideoFit(this, videoWidth, videoHeight, rotationDegrees)
-                                    imageMatrix.set(transform)
+                                    val fit = applyVideoFit(this, videoWidth, videoHeight, rotationDegrees)
+                                    if (fit != null) {
+                                        imageMatrix.set(fit)
+                                        setTransform(imageMatrix)
+                                    }
                                 }
                             }
 
@@ -702,8 +706,8 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
     }
 }
 
-private fun applyVideoFit(view: TextureView, width: Int, height: Int, rotationDegrees: Int) {
-    if (width <= 0 || height <= 0 || view.width <= 0 || view.height <= 0) return
+private fun applyVideoFit(view: TextureView, width: Int, height: Int, rotationDegrees: Int): Matrix? {
+    if (width <= 0 || height <= 0 || view.width <= 0 || view.height <= 0) return null
     val rotated = rotationDegrees % 180 != 0
     val videoWidth = if (rotated) height.toFloat() else width.toFloat()
     val videoHeight = if (rotated) width.toFloat() else height.toFloat()
@@ -711,5 +715,5 @@ private fun applyVideoFit(view: TextureView, width: Int, height: Int, rotationDe
     val destination = RectF(0f, 0f, view.width.toFloat(), view.height.toFloat())
     val fit = Matrix()
     fit.setRectToRect(source, destination, Matrix.ScaleToFit.CENTER)
-    view.setTransform(fit)
+    return fit
 }
