@@ -1,4 +1,4 @@
-package in.wardmanagement.app
+package com.wardmanagement.app
 
 import android.content.Context
 import android.net.Uri
