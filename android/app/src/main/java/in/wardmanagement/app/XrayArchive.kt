@@ -258,7 +258,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     OutlinedButton(
                         onClick = {
                             if (selectedPatient == null) error = "Select a patient first"
-                            else if (!date.matches(Regex("\\\\d{4}-\\\\d{2}-\\\\d{2}"))) error = "Enter date as YYYY-MM-DD"
+                            else if (!date.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) error = "Enter date as YYYY-MM-DD"
                             else videoPicker.launch("video/*")
                         },
                         enabled = !busy && patientOptions.isNotEmpty(),
