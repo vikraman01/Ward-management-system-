@@ -3,6 +3,10 @@ package com.wardmanagement.app
 import android.content.Context
 import android.net.Uri
 import android.app.Activity
+import android.graphics.Matrix
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.TextureView
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,8 +41,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -535,21 +537,20 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
         while (current !is Activity && current is android.content.ContextWrapper) current = current.baseContext
         current as? Activity
     }
-    var scale by remember(video.id) { mutableFloatStateOf(1f) }
-    var offsetX by remember(video.id) { mutableFloatStateOf(0f) }
-    var offsetY by remember(video.id) { mutableFloatStateOf(0f) }
+    var isPlaying by remember(video.id) { mutableStateOf(true) }
+    var playbackSpeed by remember(video.id) { mutableFloatStateOf(1f) }
+    var zoomReset by remember(video.id) { mutableIntStateOf(0) }
 
     DisposableEffect(video.id, activity) {
         val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose {
-            activity?.requestedOrientation = previousOrientation
-        }
+        onDispose { activity?.requestedOrientation = previousOrientation }
     }
 
     val player = remember(video.id) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.fromFile(File(video.filePath))))
+            setPlaybackSpeed(1f)
             prepare()
             playWhenReady = true
         }
@@ -563,32 +564,54 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        this.player = player
-                        useController = true
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(video.id) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                            scale = nextScale
-                            offsetX = if (nextScale == 1f) 0f else offsetX + pan.x
-                            offsetY = if (nextScale == 1f) 0f else offsetY + pan.y
+            key(video.id, zoomReset) {
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            val imageMatrix = Matrix()
+                            var zoom = 1f
+                            var lastX = 0f
+                            var lastY = 0f
+                            val scaleDetector = ScaleGestureDetector(ctx,
+                                object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                                    override fun onScale(detector: ScaleGestureDetector): Boolean {
+                                        val oldZoom = zoom
+                                        zoom = (zoom * detector.scaleFactor).coerceIn(1f, 5f)
+                                        val factor = zoom / oldZoom
+                                        imageMatrix.postScale(factor, factor, detector.focusX, detector.focusY)
+                                        setTransform(imageMatrix)
+                                        return true
+                                    }
+                                }
+                            )
+                            setOnTouchListener { view, event ->
+                                scaleDetector.onTouchEvent(event)
+                                when (event.actionMasked) {
+                                    MotionEvent.ACTION_DOWN -> {
+                                        lastX = event.x
+                                        lastY = event.y
+                                    }
+                                    MotionEvent.ACTION_MOVE -> {
+                                        if (event.pointerCount == 1 && !scaleDetector.isInProgress && zoom > 1f) {
+                                            val dx = event.x - lastX
+                                            val dy = event.y - lastY
+                                            imageMatrix.postTranslate(dx, dy)
+                                            setTransform(imageMatrix)
+                                        }
+                                        lastX = event.x
+                                        lastY = event.y
+                                    }
+                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.performClick()
+                                }
+                                true
+                            }
+                            player.setVideoTextureView(this)
                         }
-                    }
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offsetX
-                        translationY = offsetY
-                    }
-            )
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
             Column(
                 Modifier.align(Alignment.TopStart).fillMaxWidth()
                     .background(Color(0x99000000)).padding(horizontal = 14.dp, vertical = 8.dp)
@@ -600,12 +623,37 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
                     }
                     TextButton(onClick = onDismiss) { Text("Close", color = Color.White) }
                 }
-                Text("Pinch to zoom • Drag to pan • Playback controls appear when tapped", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                Text("Pinch with two fingers to zoom • Drag to pan", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
             }
-            TextButton(
-                onClick = { scale = 1f; offsetX = 0f; offsetY = 0f },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
-            ) { Text("Reset zoom", color = Color.White) }
+
+            Row(
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(Color(0xCC000000)).padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                TextButton(onClick = {
+                    if (isPlaying) player.pause() else player.play()
+                    isPlaying = !isPlaying
+                }) { Text(if (isPlaying) "Pause" else "Play", color = Color.White) }
+                Text("Speed", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                listOf(1f, 1.5f, 2f).forEach { speed ->
+                    FilterChip(
+                        selected = playbackSpeed == speed,
+                        onClick = {
+                            playbackSpeed = speed
+                            player.setPlaybackSpeed(speed)
+                        },
+                        label = { Text(if (speed == 1f) "1×" else "${speed}×") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color(0xFFB8D9E8),
+                            selectedLabelColor = Color(0xFF102A40),
+                            labelColor = Color.White
+                        )
+                    )
+                }
+                TextButton(onClick = { zoomReset++ }) { Text("Reset zoom", color = Color.White) }
+            }
         }
     }
 }
