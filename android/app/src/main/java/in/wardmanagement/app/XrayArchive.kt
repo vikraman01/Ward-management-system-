@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,10 +21,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -335,23 +340,10 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     }
 
     preview?.let { x ->
-        AlertDialog(
-            onDismissRequest = { preview = null },
-            title = { Text("${x.patientName} • ${x.dateTaken}") },
-            text = {
-                Column {
-                    AsyncImage(
-                        model = File(x.filePath),
-                        contentDescription = "Full chest X-ray",
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
-                        contentScale = ContentScale.Fit,
-                        onError = { error = "Image preview failed. The stored file may use an unsupported format; try JPG or PNG." }
-                    )
-                    Text("${x.view} view  •  IP: ${x.ipNumber}", style = MaterialTheme.typography.labelSmall)
-                    if (x.notes.isNotBlank()) Text(x.notes)
-                }
-            },
-            confirmButton = { TextButton(onClick = { preview = null }) { Text("Close") } }
+        ZoomableXrayDialog(
+            xray = x,
+            onDismiss = { preview = null },
+            onImageError = { error = "Image preview failed. Try a JPG or PNG copy." }
         )
     }
     confirmDelete?.let { x ->
@@ -362,5 +354,66 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             confirmButton = { TextButton(onClick = { store.delete(x.id); records = store.all(); confirmDelete = null }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } }
         )
+    }
+}
+
+
+@Composable
+private fun ZoomableXrayDialog(
+    xray: LocalXray,
+    onDismiss: () -> Unit,
+    onImageError: () -> Unit
+) {
+    var scale by remember(xray.id) { mutableFloatStateOf(1f) }
+    var offsetX by remember(xray.id) { mutableFloatStateOf(0f) }
+    var offsetY by remember(xray.id) { mutableFloatStateOf(0f) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(Color.Black)
+        ) {
+            AsyncImage(
+                model = File(xray.filePath),
+                contentDescription = "Zoomable chest X-ray for ${xray.patientName}",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(xray.id) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 6f)
+                            scale = nextScale
+                            offsetX = if (nextScale == 1f) 0f else offsetX + pan.x
+                            offsetY = if (nextScale == 1f) 0f else offsetY + pan.y
+                        }
+                    }
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offsetX
+                        translationY = offsetY
+                    },
+                contentScale = ContentScale.Fit,
+                onError = { onImageError() }
+            )
+            Column(
+                modifier = Modifier.align(Alignment.TopStart).fillMaxWidth()
+                    .background(Color(0x99000000)).padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(xray.patientName, color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("${xray.dateTaken} • ${xray.view} view • IP: ${xray.ipNumber}", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(onClick = onDismiss) { Text("Close", color = Color.White) }
+                }
+                Text("Pinch to zoom • Drag to pan • Double-finger gesture to zoom", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+            }
+            TextButton(
+                onClick = { scale = 1f; offsetX = 0f; offsetY = 0f },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)
+            ) { Text("Reset zoom", color = Color.White) }
+        }
     }
 }
