@@ -174,115 +174,124 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             (query.isBlank() || "${record.patientName} ${record.ipNumber}".contains(query, true))
     }.sortedWith(compareByDescending<LocalXray> { it.dateTaken }.thenByDescending { it.savedAt })
 
-    Column(Modifier.fillMaxSize()) {
-        Text("X-ray archive", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
-        Text("Serial chest X-rays linked to each patient", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(12.dp))
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
-            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Add X-ray", fontWeight = FontWeight.Bold)
-                Box {
-                    OutlinedButton(onClick = { patientMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text(selectedPatient?.let { "${patientName(it)} • ${patientIp(it)}" } ?: "Select patient", modifier = Modifier.weight(1f))
-                    }
-                    DropdownMenu(expanded = patientMenu, onDismissRequest = { patientMenu = false }) {
-                        patientOptions.forEach { p ->
-                            DropdownMenuItem(text = { Text("${patientName(p)} • ${patientIp(p)}") }, onClick = { selectedPatient = p; patientMenu = false })
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 20.dp)
+    ) {
+        item {
+            Column {
+                Text("X-ray archive", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
+                Text("Serial chest X-rays linked to each patient", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Add X-ray", fontWeight = FontWeight.Bold)
+                    Box {
+                        OutlinedButton(onClick = { patientMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text(selectedPatient?.let { "${patientName(it)} • ${patientIp(it)}" } ?: "Select patient", modifier = Modifier.weight(1f))
+                        }
+                        DropdownMenu(expanded = patientMenu, onDismissRequest = { patientMenu = false }) {
+                            patientOptions.forEach { p ->
+                                DropdownMenuItem(text = { Text("${patientName(p)} • ${patientIp(p)}") }, onClick = { selectedPatient = p; patientMenu = false })
+                            }
                         }
                     }
-                }
-                OutlinedTextField(date, { date = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Date (YYYY-MM-DD)") }, singleLine = true)
-                Box {
-                    OutlinedButton(onClick = { viewMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("View: $view") }
-                    DropdownMenu(expanded = viewMenu, onDismissRequest = { viewMenu = false }) {
-                        listOf("PA", "AP", "Lateral").forEach { v -> DropdownMenuItem(text = { Text(v) }, onClick = { view = v; viewMenu = false }) }
+                    OutlinedTextField(date, { date = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Date (YYYY-MM-DD)") }, singleLine = true)
+                    Box {
+                        OutlinedButton(onClick = { viewMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("View: $view") }
+                        DropdownMenu(expanded = viewMenu, onDismissRequest = { viewMenu = false }) {
+                            listOf("PA", "AP", "Lateral").forEach { v -> DropdownMenuItem(text = { Text(v) }, onClick = { view = v; viewMenu = false }) }
+                        }
                     }
-                }
-                OutlinedTextField(notes, { notes = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Clinical notes (optional)") }, minLines = 2)
-                Button(
-                    onClick = { if (selectedPatient == null) error = "Select a patient first" else if (!date.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) error = "Enter date as YYYY-MM-DD" else picker.launch("image/*") },
-                    enabled = !busy && patientOptions.isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.AddPhotoAlternate, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (busy) "Saving image…" else "Choose X-ray image")
-                }
-                Text("Images are copied into this phone's private app storage. Include the archive in a separate backup before uninstalling or clearing app data.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
-                if (patientOptions.isEmpty()) Text("No patient records were detected in the imported workbook. Import the worksheet containing patient names and IP numbers (or a Patient / Name column).", color = Color(0xFFB45309), style = MaterialTheme.typography.bodySmall)
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        Text("Retrieve previous X-rays", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
-        Spacer(Modifier.height(6.dp))
-        Box {
-            OutlinedButton(onClick = { archivePatientMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    archivePatientKey?.let { key ->
-                        records.firstOrNull { it.patientKey == key }?.let { "${it.patientName} • ${it.ipNumber}" } ?: "Selected patient"
-                    } ?: "All patients",
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            DropdownMenu(expanded = archivePatientMenu, onDismissRequest = { archivePatientMenu = false }) {
-                DropdownMenuItem(text = { Text("All patients") }, onClick = { archivePatientKey = null; archivePatientMenu = false })
-                records.distinctBy { it.patientKey }.sortedBy { it.patientName }.forEach { record ->
-                    DropdownMenuItem(
-                        text = { Text("${record.patientName} • ${record.ipNumber}") },
-                        onClick = { archivePatientKey = record.patientKey; query = ""; archivePatientMenu = false }
-                    )
+                    OutlinedTextField(notes, { notes = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Clinical notes (optional)") }, minLines = 2)
+                    Button(
+                        onClick = { if (selectedPatient == null) error = "Select a patient first" else if (!date.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) error = "Enter date as YYYY-MM-DD" else picker.launch("image/*") },
+                        enabled = !busy && patientOptions.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.AddPhotoAlternate, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (busy) "Saving image…" else "Choose X-ray image")
+                    }
+                    Text("Images are stored in this phone's private app storage. Export/backup the archive separately before uninstalling or clearing app data.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                    if (patientOptions.isEmpty()) Text("No patient records were detected in the imported workbook. Import the worksheet containing patient names and IP numbers.", color = Color(0xFFB45309), style = MaterialTheme.typography.bodySmall)
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }
-        OutlinedTextField(
-            query,
-            { query = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Or search by patient name / IP number") },
-            singleLine = true
-        )
-        Spacer(Modifier.height(8.dp))
-        Text("${filtered.size} stored X-ray(s)", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 10.dp)) {
-            items(filtered, key = { it.id }) { x ->
-                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                        AsyncImage(
-                            model = File(x.filePath),
-                            contentDescription = "Chest X-ray for ${x.patientName}",
-                            modifier = Modifier.fillMaxWidth().height(190.dp).clickable { preview = x },
-                            contentScale = ContentScale.Fit,
-                            onError = { error = "The X-ray was saved, but this image format could not be previewed. Try a JPG or PNG copy." }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Retrieve previous X-rays", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
+                Box {
+                    OutlinedButton(onClick = { archivePatientMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            archivePatientKey?.let { key ->
+                                records.firstOrNull { it.patientKey == key }?.let { "${it.patientName} • ${it.ipNumber}" } ?: "Selected patient"
+                            } ?: "All patients",
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1
                         )
-                        Spacer(Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(x.patientName, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
-                                Text("IP: ${x.ipNumber.ifBlank { "Not recorded" }}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
-                            }
-                            AssistChip(onClick = { preview = x }, label = { Text(x.view) })
+                    }
+                    DropdownMenu(expanded = archivePatientMenu, onDismissRequest = { archivePatientMenu = false }) {
+                        DropdownMenuItem(text = { Text("All patients") }, onClick = { archivePatientKey = null; archivePatientMenu = false })
+                        records.distinctBy { it.patientKey }.sortedBy { it.patientName }.forEach { record ->
+                            DropdownMenuItem(
+                                text = { Text("${record.patientName} • ${record.ipNumber}") },
+                                onClick = { archivePatientKey = record.patientKey; query = ""; archivePatientMenu = false }
+                            )
                         }
-                        Text("${x.dateTaken} • ${x.filename}", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
-                        if (x.notes.isNotBlank()) Text(x.notes, modifier = Modifier.padding(top = 5.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = { preview = x }) { Text("View full image") }
-                            TextButton(onClick = { confirmDelete = x }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                                Icon(Icons.Default.Delete, null); Text("Delete")
-                            }
+                    }
+                }
+                OutlinedTextField(
+                    query,
+                    { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Search by patient name / IP number") },
+                    singleLine = true
+                )
+                Text("${filtered.size} stored X-ray(s)", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        items(filtered, key = { it.id }) { x ->
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                    AsyncImage(
+                        model = File(x.filePath),
+                        contentDescription = "Chest X-ray for ${x.patientName}",
+                        modifier = Modifier.fillMaxWidth().height(190.dp).clickable { preview = x },
+                        contentScale = ContentScale.Fit,
+                        onError = { error = "The X-ray was saved, but this image format could not be previewed. Try a JPG or PNG copy." }
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(x.patientName, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
+                            Text("IP: ${x.ipNumber.ifBlank { "Not recorded" }}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                        }
+                        AssistChip(onClick = { preview = x }, label = { Text(x.view) })
+                    }
+                    Text("${x.dateTaken} • ${x.filename}", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                    if (x.notes.isNotBlank()) Text(x.notes, modifier = Modifier.padding(top = 5.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { preview = x }) { Text("View full image") }
+                        TextButton(onClick = { confirmDelete = x }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                            Icon(Icons.Default.Delete, null); Text("Delete")
                         }
                     }
                 }
             }
-            if (filtered.isEmpty()) item {
-                Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Default.Image, null, tint = Color.Gray, modifier = Modifier.size(40.dp))
-                    Text(
-                        if (records.isEmpty()) "No X-rays have been saved yet."
-                        else "No X-rays found for this patient/search. Select All patients to browse the archive.",
-                        color = Color.Gray
-                    )
-                }
+        }
+        if (filtered.isEmpty()) item {
+            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.Image, null, tint = Color.Gray, modifier = Modifier.size(40.dp))
+                Text(
+                    if (records.isEmpty()) "No X-rays have been saved yet."
+                    else "No X-rays found for this patient/search. Select All patients to browse the archive.",
+                    color = Color.Gray
+                )
             }
         }
     }
