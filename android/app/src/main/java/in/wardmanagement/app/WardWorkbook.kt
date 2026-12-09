@@ -203,7 +203,9 @@ object WardXlsx {
             event = p.next()
         }
         if (matrix.isEmpty()) return emptyList()
-        val headers = matrix.first().toSortedMap().values.map { it.trim() }
+        val firstRow = matrix.first()
+        val lastColumn = firstRow.keys.maxOrNull() ?: return emptyList()
+        val headers = (0..lastColumn).map { firstRow[it].orEmpty().trim() }
         if (headers.all { it.isBlank() }) return emptyList()
         return matrix.drop(1).mapNotNull { cells ->
             val item = linkedMapOf<String, String>()
