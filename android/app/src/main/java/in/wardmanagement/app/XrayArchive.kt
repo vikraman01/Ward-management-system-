@@ -573,7 +573,7 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
                             clipChildren = false
                             clipToPadding = false
                             val playerView = PlayerView(ctx).apply {
-                                player = this@VideoPlaybackDialog.let { player }
+                                this.player = player
                                 useController = true
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
