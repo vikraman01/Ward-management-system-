@@ -196,8 +196,8 @@ private fun TopAppBarCompat(title: String, subtitle: String, onSettings: () -> U
 
 @Composable
 private fun HomeScreen(patients: List<Map<String,String>>, tasks: List<Map<String,String>>, onPatients: () -> Unit, onTasks: () -> Unit, onRefresh: () -> Unit) {
-    val active = patients.count { it["Outcome"].isNullOrBlank() || it["Outcome"].equals("Admitted", true) }
-    val pending = tasks.count { it["Status"].isNullOrBlank() || (!it["Status"].equals("Done", true) && !it["Status"].equals("Completed", true)) }
+    val active = patients.count { rowValue(it, "Outcome", "Status").let { status -> status.isBlank() || status.equals("Admitted", true) || status.equals("Active", true) } }
+    val pending = tasks.count { rowValue(it, "Status").let { status -> !status.equals("Done", true) && !status.equals("Completed", true) && !status.equals("Report received", true) } }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
         item {
             Text("Good day", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Navy)
@@ -221,7 +221,7 @@ private fun HomeScreen(patients: List<Map<String,String>>, tasks: List<Map<Strin
             }
         }
         item { Text("Ward overview", fontWeight = FontWeight.Bold, color = Navy) }
-        items(patients.groupBy { it["Ward"].orEmpty().ifBlank { "Unassigned" } }.toList()) { (ward, rows) ->
+        items(patients.groupBy { rowValue(it, "Ward", "Ward/Bed", "Unit").ifBlank { "Unassigned" } }.toList()) { (ward, rows) ->
             Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(ward, fontWeight = FontWeight.SemiBold)
@@ -486,7 +486,7 @@ private fun RecordEditorDialog(
 
 @Composable
 private fun CensusScreen(rows: List<Map<String,String>>) {
-    val active = rows.filter { it["Outcome"].isNullOrBlank() || it["Outcome"].equals("Admitted", true) }
+    val active = rows.filter { rowValue(it, "Outcome", "Status").let { status -> status.isBlank() || status.equals("Admitted", true) || status.equals("Active", true) } }
     Column {
         Text("Current inpatient census", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Navy)
         Text("${active.size} patients listed", color = Color.Gray)
@@ -495,8 +495,8 @@ private fun CensusScreen(rows: List<Map<String,String>>) {
             items(active) { p ->
                 Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
                     Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(Modifier.weight(1f)) { Text(p["Patient"].orEmpty(), fontWeight = FontWeight.SemiBold); Text(p["IP_No"].orEmpty(), color = Color.Gray, style = MaterialTheme.typography.bodySmall) }
-                        Text(p["Ward"].orEmpty(), color = Teal, fontWeight = FontWeight.Bold)
+                        Column(Modifier.weight(1f)) { Text(patientDisplay(p), fontWeight = FontWeight.SemiBold); Text(patientIpDisplay(p), color = Color.Gray, style = MaterialTheme.typography.bodySmall) }
+                        Text(rowValue(p, "Ward", "Ward/Bed", "Unit"), color = Teal, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -506,11 +506,12 @@ private fun CensusScreen(rows: List<Map<String,String>>) {
 
 @Composable
 private fun ReportsScreen(patients: List<Map<String,String>>, tasks: List<Map<String,String>>) {
-    val wards = patients.groupBy { it["Ward"].orEmpty() }
-    val pending = tasks.count { it["Status"].isNullOrBlank() || it["Status"].equals("Pending", true) }
+    val wards = patients.groupBy { rowValue(it, "Ward", "Ward/Bed", "Unit").ifBlank { "Unassigned" } }
+    val pending = tasks.count { rowValue(it, "Status").let { status -> !status.equals("Done", true) && !status.equals("Completed", true) && !status.equals("Report received", true) } }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Text("Reports & summaries", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Navy) }
         item { MetricCard("Patients in register", patients.size.toString(), Icons.Default.Groups) }
+        item { MetricCard("Currently admitted", patients.count { rowValue(it, "Outcome", "Status").let { s -> s.isBlank() || s.equals("Admitted", true) || s.equals("Active", true) } }.toString(), Icons.Default.LocalHospital) }
         item { MetricCard("Pending investigations", pending.toString(), Icons.Default.Science) }
         item { Text("Ward distribution", fontWeight = FontWeight.Bold) }
         items(wards.toList()) { (ward, list) ->
