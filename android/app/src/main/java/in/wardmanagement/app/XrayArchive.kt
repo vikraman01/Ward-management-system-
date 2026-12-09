@@ -564,7 +564,8 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 textureViewState.value?.post {
                     val view = textureViewState.value ?: return@post
-                    view.updateVideoSize(videoSize.width, videoSize.height, videoSize.unappliedRotationDegrees)
+                    val fit = applyVideoFit(view, videoSize.width, videoSize.height, videoSize.unappliedRotationDegrees)
+                    if (fit != null) view.setTransform(fit)
                 }
             }
         }
