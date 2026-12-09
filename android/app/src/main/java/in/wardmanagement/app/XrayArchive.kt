@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.app.Activity
 import android.graphics.Matrix
+import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.TextureView
@@ -40,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
@@ -540,6 +543,7 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
     var isPlaying by remember(video.id) { mutableStateOf(true) }
     var playbackSpeed by remember(video.id) { mutableFloatStateOf(1f) }
     var zoomReset by remember(video.id) { mutableIntStateOf(0) }
+    val textureViewState = remember(video.id) { mutableStateOf<TextureView?>(null) }
 
     DisposableEffect(video.id, activity) {
         val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -556,7 +560,19 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
         }
     }
     DisposableEffect(player) {
-        onDispose { player.release() }
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                textureViewState.value?.post {
+                    val view = textureViewState.value ?: return@post
+                    applyVideoFit(view, videoSize.width, videoSize.height, videoSize.unappliedRotationDegrees)
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
     }
 
     Dialog(
@@ -567,8 +583,34 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
             key(video.id, zoomReset) {
                 AndroidView(
                     factory = { ctx ->
-                        TextureView(ctx).apply {
+                        object : TextureView(ctx) {
+                            var videoWidth = 0
+                            var videoHeight = 0
+                            var rotationDegrees = 0
                             val imageMatrix = Matrix()
+
+                            fun fitVideo() {
+                                if (videoWidth > 0 && videoHeight > 0 && width > 0 && height > 0) {
+                                    applyVideoFit(this, videoWidth, videoHeight, rotationDegrees)
+                                    imageMatrix.set(transform)
+                                }
+                            }
+
+                            override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                                super.onSizeChanged(w, h, oldw, oldh)
+                                fitVideo()
+                            }
+
+                            fun updateVideoSize(w: Int, h: Int, rotation: Int) {
+                                videoWidth = w
+                                videoHeight = h
+                                rotationDegrees = rotation
+                                fitVideo()
+                            }
+
+                            init {
+                                textureViewState.value = this
+                            }
                             var zoom = 1f
                             var lastX = 0f
                             var lastY = 0f
@@ -606,6 +648,8 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
                                 true
                             }
                             player.setVideoTextureView(this)
+                            val currentSize = player.videoSize
+                            updateVideoSize(currentSize.width, currentSize.height, currentSize.unappliedRotationDegrees)
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -656,4 +700,16 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+private fun applyVideoFit(view: TextureView, width: Int, height: Int, rotationDegrees: Int) {
+    if (width <= 0 || height <= 0 || view.width <= 0 || view.height <= 0) return
+    val rotated = rotationDegrees % 180 != 0
+    val videoWidth = if (rotated) height.toFloat() else width.toFloat()
+    val videoHeight = if (rotated) width.toFloat() else height.toFloat()
+    val source = RectF(0f, 0f, videoWidth, videoHeight)
+    val destination = RectF(0f, 0f, view.width.toFloat(), view.height.toFloat())
+    val fit = Matrix()
+    fit.setRectToRect(source, destination, Matrix.ScaleToFit.CENTER)
+    view.setTransform(fit)
 }
