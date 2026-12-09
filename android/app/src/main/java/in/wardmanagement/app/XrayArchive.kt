@@ -1,0 +1,270 @@
+package in.wardmanagement.app
+
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+private data class LocalXray(
+    val id: String,
+    val patientKey: String,
+    val patientName: String,
+    val ipNumber: String,
+    val dateTaken: String,
+    val view: String,
+    val notes: String,
+    val filePath: String,
+    val filename: String,
+    val savedAt: Long
+)
+
+private class LocalXrayStore(private val context: Context) {
+    private val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
+    private val index = File(folder, "index.json")
+
+    fun all(): List<LocalXray> {
+        if (!index.exists()) return emptyList()
+        return try {
+            val array = JSONArray(index.readText())
+            (0 until array.length()).mapNotNull { i ->
+                val o = array.optJSONObject(i) ?: return@mapNotNull null
+                LocalXray(
+                    id = o.optString("id"),
+                    patientKey = o.optString("patientKey"),
+                    patientName = o.optString("patientName"),
+                    ipNumber = o.optString("ipNumber"),
+                    dateTaken = o.optString("dateTaken"),
+                    view = o.optString("view"),
+                    notes = o.optString("notes"),
+                    filePath = o.optString("filePath"),
+                    filename = o.optString("filename"),
+                    savedAt = o.optLong("savedAt")
+                )
+            }.filter { File(it.filePath).exists() }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    fun add(uri: Uri, patientKey: String, patientName: String, ip: String, date: String, view: String, notes: String): LocalXray {
+        val id = UUID.randomUUID().toString()
+        val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+        val ext = when {
+            mime.contains("png") -> "png"
+            mime.contains("webp") -> "webp"
+            mime.contains("heic") -> "heic"
+            else -> "jpg"
+        }
+        val file = File(folder, "$id.$ext")
+        context.contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "Unable to read selected image" }.use { source ->
+                file.outputStream().use { target -> source.copyTo(target) }
+            }
+        }
+        val item = LocalXray(id, patientKey, patientName, ip, date, view, notes, file.absolutePath, file.name, System.currentTimeMillis())
+        write(all().plus(item))
+        return item
+    }
+
+    fun delete(id: String) {
+        val remaining = all().filterNot { item ->
+            if (item.id == id) { File(item.filePath).delete(); true } else false
+        }
+        write(remaining)
+    }
+
+    private fun write(items: List<LocalXray>) {
+        val array = JSONArray()
+        items.forEach { x ->
+            array.put(JSONObject().apply {
+                put("id", x.id); put("patientKey", x.patientKey); put("patientName", x.patientName)
+                put("ipNumber", x.ipNumber); put("dateTaken", x.dateTaken); put("view", x.view)
+                put("notes", x.notes); put("filePath", x.filePath); put("filename", x.filename)
+                put("savedAt", x.savedAt)
+            })
+        }
+        val temp = File(folder, "index.tmp")
+        temp.writeText(array.toString())
+        if (index.exists()) index.delete()
+        temp.renameTo(index)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
+    val context = LocalContext.current
+    val store = remember { LocalXrayStore(context) }
+    val scope = rememberCoroutineScope()
+    var records by remember { mutableStateOf(store.all()) }
+    var selectedPatient by remember { mutableStateOf<Map<String, String>?>(null) }
+    var patientMenu by remember { mutableStateOf(false) }
+    var viewMenu by remember { mutableStateOf(false) }
+    var view by remember { mutableStateOf("PA") }
+    var date by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())) }
+    var notes by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var preview by remember { mutableStateOf<LocalXray?>(null) }
+    var confirmDelete by remember { mutableStateOf<LocalXray?>(null) }
+
+    fun patientName(p: Map<String, String>) = p["Patient"] ?: p["Name"] ?: "Unnamed patient"
+    fun patientIp(p: Map<String, String>) = p["IP_No"] ?: p["IP"] ?: ""
+    fun patientKey(p: Map<String, String>) = patientIp(p).ifBlank { patientName(p) }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val patient = selectedPatient
+        if (uri != null && patient != null) {
+            busy = true
+            error = null
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        store.add(uri, patientKey(patient), patientName(patient), patientIp(patient), date, view, notes)
+                    }
+                    records = withContext(Dispatchers.IO) { store.all() }
+                    notes = ""
+                } catch (e: Exception) { error = e.message ?: "Could not save image" }
+                busy = false
+            }
+        }
+    }
+
+    val patientOptions = patientRows.distinctBy { patientKey(it) }.sortedBy { patientName(it) }
+    val filtered = records.filter {
+        (query.isBlank() || "${it.patientName} ${it.ipNumber}".contains(query, true))
+    }.sortedWith(compareByDescending<LocalXray> { it.dateTaken }.thenByDescending { it.savedAt })
+
+    Column(Modifier.fillMaxSize()) {
+        Text("X-ray archive", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
+        Text("Serial chest X-rays linked to each patient", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(12.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Add X-ray", fontWeight = FontWeight.Bold)
+                Box {
+                    OutlinedButton(onClick = { patientMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(selectedPatient?.let { "${patientName(it)} • ${patientIp(it)}" } ?: "Select patient", modifier = Modifier.weight(1f))
+                    }
+                    DropdownMenu(expanded = patientMenu, onDismissRequest = { patientMenu = false }) {
+                        patientOptions.forEach { p ->
+                            DropdownMenuItem(text = { Text("${patientName(p)} • ${patientIp(p)}") }, onClick = { selectedPatient = p; patientMenu = false })
+                        }
+                    }
+                }
+                OutlinedTextField(date, { date = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Date (YYYY-MM-DD)") }, singleLine = true)
+                Box {
+                    OutlinedButton(onClick = { viewMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("View: $view") }
+                    DropdownMenu(expanded = viewMenu, onDismissRequest = { viewMenu = false }) {
+                        listOf("PA", "AP", "Lateral").forEach { v -> DropdownMenuItem(text = { Text(v) }, onClick = { view = v; viewMenu = false }) }
+                    }
+                }
+                OutlinedTextField(notes, { notes = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Clinical notes (optional)") }, minLines = 2)
+                Button(
+                    onClick = { if (selectedPatient == null) error = "Select a patient first" else if (!date.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) error = "Enter date as YYYY-MM-DD" else picker.launch("image/*") },
+                    enabled = !busy && patientOptions.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.AddPhotoAlternate, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (busy) "Saving image…" else "Choose X-ray image")
+                }
+                Text("Images are copied into this app's private local storage. No cloud upload is performed.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                if (patientOptions.isEmpty()) Text("Connect Google Sheets and sync the patient register to select a patient.", color = Color(0xFFB45309), style = MaterialTheme.typography.bodySmall)
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Find patient in X-ray archive") }, singleLine = true)
+        Spacer(Modifier.height(8.dp))
+        Text("${filtered.size} stored X-ray(s)", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 10.dp)) {
+            items(filtered, key = { it.id }) { x ->
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                        AsyncImage(
+                            model = File(x.filePath),
+                            contentDescription = "Chest X-ray for ${x.patientName}",
+                            modifier = Modifier.fillMaxWidth().height(190.dp).clickable { preview = x },
+                            contentScale = ContentScale.Fit
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(x.patientName, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
+                                Text("IP: ${x.ipNumber.ifBlank { "Not recorded" }}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                            }
+                            AssistChip(onClick = { preview = x }, label = { Text(x.view) })
+                        }
+                        Text("${x.dateTaken} • ${x.filename}", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                        if (x.notes.isNotBlank()) Text(x.notes, modifier = Modifier.padding(top = 5.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { preview = x }) { Text("View full image") }
+                            TextButton(onClick = { confirmDelete = x }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                                Icon(Icons.Default.Delete, null); Text("Delete")
+                            }
+                        }
+                    }
+                }
+            }
+            if (filtered.isEmpty()) item {
+                Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.Image, null, tint = Color.Gray, modifier = Modifier.size(40.dp))
+                    Text("No X-rays saved yet", color = Color.Gray)
+                }
+            }
+        }
+    }
+
+    preview?.let { x ->
+        AlertDialog(
+            onDismissRequest = { preview = null },
+            title = { Text("${x.patientName} • ${x.dateTaken}") },
+            text = {
+                Column {
+                    AsyncImage(model = File(x.filePath), contentDescription = "Full chest X-ray", modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp), contentScale = ContentScale.Fit)
+                    Text("${x.view} view  •  IP: ${x.ipNumber}", style = MaterialTheme.typography.labelSmall)
+                    if (x.notes.isNotBlank()) Text(x.notes)
+                }
+            },
+            confirmButton = { TextButton(onClick = { preview = null }) { Text("Close") } }
+        )
+    }
+    confirmDelete?.let { x ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete this X-ray?") },
+            text = { Text("This permanently deletes the locally stored image for ${x.patientName}.") },
+            confirmButton = { TextButton(onClick = { store.delete(x.id); records = store.all(); confirmDelete = null }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } }
+        )
+    }
+}
