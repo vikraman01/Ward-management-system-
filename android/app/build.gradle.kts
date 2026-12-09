@@ -4,10 +4,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 android {
-    namespace = "in.wardmanagement.app"
+    namespace = "com.wardmanagement.app"
     compileSdk = 35
     defaultConfig {
-        applicationId = "in.wardmanagement.app"
+        applicationId = "com.wardmanagement.app"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
