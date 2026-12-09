@@ -2,8 +2,9 @@ package com.wardmanagement.app
 
 import android.content.Context
 import android.net.Uri
-import android.widget.VideoView
-import android.media.MediaPlayer
+import android.app.Activity
+import android.content.pm.ActivityInfo
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -27,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -35,6 +37,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -526,35 +532,82 @@ private fun ZoomableXrayDialog(
 @Composable
 private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    var playbackError by remember(video.id) { mutableStateOf(false) }
+    val activity = remember(context) {
+        var current = context
+        while (current !is Activity && current is android.content.ContextWrapper) current = current.baseContext
+        current as? Activity
+    }
+    var scale by remember(video.id) { mutableFloatStateOf(1f) }
+    var offsetX by remember(video.id) { mutableFloatStateOf(0f) }
+    var offsetY by remember(video.id) { mutableFloatStateOf(0f) }
+
+    DisposableEffect(video.id, activity) {
+        val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose {
+            activity?.requestedOrientation = previousOrientation
+        }
+    }
+
+    val player = remember(video.id) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.fromFile(File(video.filePath))))
+            prepare()
+            playWhenReady = true
+        }
+    }
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        Column(
-            Modifier.fillMaxWidth().background(Color.Black, RoundedCornerShape(16.dp)).padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(video.patientName, color = Color.White, fontWeight = FontWeight.Bold)
-                    Text("${video.dateTaken} • CT video • IP: ${video.ipNumber}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
-                }
-                TextButton(onClick = onDismiss) { Text("Close", color = Color.White) }
-            }
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(
                 factory = { ctx ->
-                    VideoView(ctx).apply {
-                        setVideoPath(video.filePath)
-                        setMediaController(android.widget.MediaController(ctx).also { it.setAnchorView(this) })
-                        setOnErrorListener { _, _, _ -> playbackError = true; true }
-                        setOnPreparedListener { player -> player.isLooping = false; start() }
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        useController = true
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                     }
                 },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 480.dp)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(video.id) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                            scale = nextScale
+                            offsetX = if (nextScale == 1f) 0f else offsetX + pan.x
+                            offsetY = if (nextScale == 1f) 0f else offsetY + pan.y
+                        }
+                    }
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offsetX
+                        translationY = offsetY
+                    }
             )
-            if (playbackError) Text("This video format could not be played on this device. MP4 (H.264/AAC) is recommended.", color = Color(0xFFFFCC80))
-            Text(video.filename, color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+            Column(
+                Modifier.align(Alignment.TopStart).fillMaxWidth()
+                    .background(Color(0x99000000)).padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(video.patientName, color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("${video.dateTaken} • CT video • IP: ${video.ipNumber}", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(onClick = onDismiss) { Text("Close", color = Color.White) }
+                }
+                Text("Pinch to zoom • Drag to pan • Playback controls appear when tapped", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+            }
+            TextButton(
+                onClick = { scale = 1f; offsetX = 0f; offsetY = 0f },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
+            ) { Text("Reset zoom", color = Color.White) }
         }
     }
 }
