@@ -127,6 +127,8 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     var records by remember { mutableStateOf(store.all()) }
     var selectedPatient by remember { mutableStateOf<Map<String, String>?>(null) }
     var patientMenu by remember { mutableStateOf(false) }
+    var archivePatientMenu by remember { mutableStateOf(false) }
+    var archivePatientKey by remember { mutableStateOf<String?>(null) }
     var viewMenu by remember { mutableStateOf(false) }
     var view by remember { mutableStateOf("PA") }
     var date by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())) }
@@ -167,8 +169,9 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     }
 
     val patientOptions = patientRows.distinctBy { patientKey(it) }.sortedBy { patientName(it) }
-    val filtered = records.filter {
-        (query.isBlank() || "${it.patientName} ${it.ipNumber}".contains(query, true))
+    val filtered = records.filter { record ->
+        (archivePatientKey == null || record.patientKey == archivePatientKey) &&
+            (query.isBlank() || "${record.patientName} ${record.ipNumber}".contains(query, true))
     }.sortedWith(compareByDescending<LocalXray> { it.dateTaken }.thenByDescending { it.savedAt })
 
     Column(Modifier.fillMaxSize()) {
@@ -211,7 +214,34 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             }
         }
         Spacer(Modifier.height(14.dp))
-        OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Find patient in X-ray archive") }, singleLine = true)
+        Text("Retrieve previous X-rays", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
+        Spacer(Modifier.height(6.dp))
+        Box {
+            OutlinedButton(onClick = { archivePatientMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    archivePatientKey?.let { key ->
+                        records.firstOrNull { it.patientKey == key }?.let { "${it.patientName} • ${it.ipNumber}" } ?: "Selected patient"
+                    } ?: "All patients",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            DropdownMenu(expanded = archivePatientMenu, onDismissRequest = { archivePatientMenu = false }) {
+                DropdownMenuItem(text = { Text("All patients") }, onClick = { archivePatientKey = null; archivePatientMenu = false })
+                records.distinctBy { it.patientKey }.sortedBy { it.patientName }.forEach { record ->
+                    DropdownMenuItem(
+                        text = { Text("${record.patientName} • ${record.ipNumber}") },
+                        onClick = { archivePatientKey = record.patientKey; query = ""; archivePatientMenu = false }
+                    )
+                }
+            }
+        }
+        OutlinedTextField(
+            query,
+            { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Or search by patient name / IP number") },
+            singleLine = true
+        )
         Spacer(Modifier.height(8.dp))
         Text("${filtered.size} stored X-ray(s)", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 10.dp)) {
@@ -247,7 +277,11 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             if (filtered.isEmpty()) item {
                 Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Default.Image, null, tint = Color.Gray, modifier = Modifier.size(40.dp))
-                    Text("No X-rays saved yet", color = Color.Gray)
+                    Text(
+                        if (records.isEmpty()) "No X-rays have been saved yet."
+                        else "No X-rays found for this patient/search. Select All patients to browse the archive.",
+                        color = Color.Gray
+                    )
                 }
             }
         }
