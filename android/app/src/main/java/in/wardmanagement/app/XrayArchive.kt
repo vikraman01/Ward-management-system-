@@ -6,6 +6,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -127,7 +129,8 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     var records by remember { mutableStateOf(store.all()) }
     var selectedPatient by remember { mutableStateOf<Map<String, String>?>(null) }
     var patientMenu by remember { mutableStateOf(false) }
-    var archivePatientMenu by remember { mutableStateOf(false) }
+    var archivePatientPickerOpen by remember { mutableStateOf(false) }
+    var archivePatientPickerQuery by remember { mutableStateOf("") }
     var archivePatientKey by remember { mutableStateOf<String?>(null) }
     var viewMenu by remember { mutableStateOf(false) }
     var view by remember { mutableStateOf("PA") }
@@ -226,7 +229,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Retrieve previous X-rays", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
                 Box {
-                    OutlinedButton(onClick = { archivePatientMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { archivePatientPickerQuery = ""; archivePatientPickerOpen = true }, modifier = Modifier.fillMaxWidth()) {
                         Text(
                             archivePatientKey?.let { key ->
                                 records.firstOrNull { it.patientKey == key }?.let { "${it.patientName} • ${it.ipNumber}" } ?: "Selected patient"
@@ -235,15 +238,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                             maxLines = 1
                         )
                     }
-                    DropdownMenu(expanded = archivePatientMenu, onDismissRequest = { archivePatientMenu = false }) {
-                        DropdownMenuItem(text = { Text("All patients") }, onClick = { archivePatientKey = null; archivePatientMenu = false })
-                        records.distinctBy { it.patientKey }.sortedBy { it.patientName }.forEach { record ->
-                            DropdownMenuItem(
-                                text = { Text("${record.patientName} • ${record.ipNumber}") },
-                                onClick = { archivePatientKey = record.patientKey; query = ""; archivePatientMenu = false }
-                            )
-                        }
-                    }
+
                 }
                 OutlinedTextField(
                     query,
@@ -294,6 +289,49 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                 )
             }
         }
+    }
+
+    if (archivePatientPickerOpen) {
+        val archivePatients = records.distinctBy { it.patientKey }
+            .filter { "${it.patientName} ${it.ipNumber}".contains(archivePatientPickerQuery, ignoreCase = true) }
+            .sortedBy { it.patientName }
+        AlertDialog(
+            onDismissRequest = { archivePatientPickerOpen = false },
+            title = { Text("Choose patient") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = archivePatientPickerQuery,
+                        onValueChange = { archivePatientPickerQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Search name or IP number") }
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TextButton(
+                            onClick = { archivePatientKey = null; query = ""; archivePatientPickerOpen = false },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("All patients", modifier = Modifier.fillMaxWidth()) }
+                        archivePatients.forEach { patient ->
+                            TextButton(
+                                onClick = { archivePatientKey = patient.patientKey; query = ""; archivePatientPickerOpen = false },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(patient.patientName, fontWeight = FontWeight.SemiBold)
+                                    Text("IP: ${patient.ipNumber.ifBlank { "Not recorded" }}", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                                }
+                            }
+                        }
+                        if (archivePatients.isEmpty()) Text("No matching patients in the X-ray archive.", color = Color.Gray)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { archivePatientPickerOpen = false }) { Text("Close") } }
+        )
     }
 
     preview?.let { x ->
