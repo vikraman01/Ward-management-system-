@@ -1,4 +1,4 @@
-package in.wardmanagement.app
+package com.wardmanagement.app
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
