@@ -197,7 +197,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     Spacer(Modifier.width(8.dp))
                     Text(if (busy) "Saving image…" else "Choose X-ray image")
                 }
-                Text("Images are copied into this app's private local storage. No cloud upload is performed.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                Text("Images are copied into this phone's private app storage. Include the archive in a separate backup before uninstalling or clearing app data.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                 if (patientOptions.isEmpty()) Text("Connect Google Sheets and sync the patient register to select a patient.", color = Color(0xFFB45309), style = MaterialTheme.typography.bodySmall)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
