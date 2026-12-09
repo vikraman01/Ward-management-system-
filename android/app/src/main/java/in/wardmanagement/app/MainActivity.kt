@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -59,8 +61,19 @@ private fun WardApp() {
             (if (headers.any { it in setOf("ward", "wardbed", "bed", "unit") }) 1 else 0)
         }?.value
     val patients = namedPatients?.takeIf { it.isNotEmpty() } ?: detectedPatients.orEmpty()
-    val investigations = sheets["Master_Log"] ?: sheets["Investigations"] ?: emptyList()
+    val patientSheet = listOf("Ward_Census_Master", "Patient_Register").firstOrNull { sheets.containsKey(it) }
+        ?: sheets.entries.firstOrNull { it.value === patients || it.value == patients }?.key ?: "Patient_Register"
+    val investigationSheet = listOf("Master_Log", "Investigations").firstOrNull { sheets.containsKey(it) } ?: "Master_Log"
+    val investigations = sheets[investigationSheet].orEmpty()
     val census = sheets["Ward_Census_Master"] ?: patients
+
+    fun persistSheet(sheetName: String, rows: List<Map<String, String>>) {
+        val updated = sheets.toMutableMap()
+        updated[sheetName] = rows
+        sheets = updated
+        scope.launch(Dispatchers.IO) { store.save(updated) }
+        message = "Changes saved locally • Offline mode"
+    }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -135,8 +148,8 @@ private fun WardApp() {
             if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.labelMedium, color = Teal, modifier = Modifier.padding(vertical = 8.dp))
             when(tab) {
                 Tab.HOME -> HomeScreen(patients, investigations, onPatients = { tab = Tab.PATIENTS }, onTasks = { tab = Tab.TASKS }, onRefresh = { if (sheets.isNotEmpty()) exportLauncher.launch("Ward_Manager_Backup.xlsx") else config = true })
-                Tab.PATIENTS -> PatientScreen(patients)
-                Tab.TASKS -> InvestigationScreen(investigations)
+                Tab.PATIENTS -> PatientScreen(patients, onRowsChanged = { persistSheet(patientSheet, it) })
+                Tab.TASKS -> InvestigationScreen(investigations, onRowsChanged = { persistSheet(investigationSheet, it) })
                 Tab.XRAYS -> XrayArchiveScreen(patients)
                 Tab.CENSUS -> CensusScreen(census)
                 Tab.REPORTS -> ReportsScreen(patients, investigations)
@@ -241,57 +254,234 @@ private fun ActionRow(title: String, desc: String, icon: androidx.compose.ui.gra
     }
 }
 
+private fun normalizedKey(value: String) = value.lowercase().replace(Regex("[^a-z0-9]"), "")
+private fun rowValue(row: Map<String, String>, vararg aliases: String): String {
+    val keys = aliases.map(::normalizedKey).toSet()
+    return row.entries.firstOrNull { normalizedKey(it.key) in keys }?.value.orEmpty()
+}
+private fun existingHeader(rows: List<Map<String, String>>, vararg aliases: String): String {
+    val keys = aliases.map(::normalizedKey).toSet()
+    return rows.flatMap { it.keys }.firstOrNull { normalizedKey(it) in keys } ?: aliases.first()
+}
+private fun patientDisplay(row: Map<String,String>) = rowValue(row, "Patient", "Patient Name", "Name", "Name of Patient").ifBlank { "Patient" }
+private fun patientIpDisplay(row: Map<String,String>) = rowValue(row, "IP_No", "IP No", "IP Number", "IP", "Inpatient Number")
+
 @Composable
-private fun PatientScreen(rows: List<Map<String,String>>) {
+private fun PatientScreen(rows: List<Map<String,String>>, onRowsChanged: (List<Map<String,String>>) -> Unit) {
     var query by remember { mutableStateOf("") }
     var ward by remember { mutableStateOf("All wards") }
-    val wards = listOf("All wards") + rows.mapNotNull { it["Ward"]?.takeIf(String::isNotBlank) }.distinct().sorted()
+    var editing by remember { mutableStateOf<Map<String,String>?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<Map<String,String>?>(null) }
+    val wards = listOf("All wards") + rows.map { rowValue(it, "Ward", "Ward/Bed", "Unit") }.filter(String::isNotBlank).distinct().sorted()
     val filtered = rows.filter { row ->
-        val text = listOf("Patient", "Name", "IP_No", "IP", "Diagnosis").joinToString(" ") { row[it].orEmpty() }
-        text.contains(query, true) && (ward == "All wards" || row["Ward"] == ward)
+        val searchable = listOf(patientDisplay(row), patientIpDisplay(row), rowValue(row, "Diagnosis", "Dx"), rowValue(row, "Ward", "Ward/Bed")).joinToString(" ")
+        searchable.contains(query, true) && (ward == "All wards" || rowValue(row, "Ward", "Ward/Bed", "Unit") == ward)
     }
-    Column {
-        OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Search name / IP number") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
+    Column(Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(query, { query = it }, modifier = Modifier.weight(1f), label = { Text("Search name / IP / diagnosis") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
+            Spacer(Modifier.width(8.dp))
+            FilledIconButton(onClick = { adding = true }) { Icon(Icons.Default.PersonAdd, "Add patient") }
+        }
         Spacer(Modifier.height(8.dp))
         ScrollableTabRow(selectedTabIndex = wards.indexOf(ward).coerceAtLeast(0), edgePadding = 0.dp) { wards.forEach { w -> MaterialTab(selected = ward == w, onClick = { ward = w }, text = { Text(w) }) } }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
             items(filtered) { p ->
                 Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
                     Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                        Text(p["Patient"] ?: p["Name"] ?: p["D"] ?: "Patient", fontWeight = FontWeight.Bold, color = Navy)
-                        Text("IP: ${p["IP_No"] ?: p["IP"] ?: "—"}  •  ${p["Ward"] ?: "—"}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
-                        Text(p["Diagnosis"] ?: p["Dx"] ?: "", style = MaterialTheme.typography.bodyMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(patientDisplay(p), fontWeight = FontWeight.Bold, color = Navy)
+                                Text("IP: ${patientIpDisplay(p).ifBlank { "—" }}  •  ${rowValue(p, "Ward", "Ward/Bed").ifBlank { "—" }}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                            }
+                            IconButton(onClick = { editing = p }) { Icon(Icons.Default.Edit, "Edit patient") }
+                        }
+                        Text(rowValue(p, "Diagnosis", "Dx"), style = MaterialTheme.typography.bodyMedium)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            val outcome = rowValue(p, "Outcome", "Status")
+                            if (!outcome.equals("Discharged", true)) TextButton(onClick = {
+                                val updated = p.toMutableMap()
+                                val outcomeKey = existingHeader(rows, "Outcome", "Status")
+                                updated[outcomeKey] = "Discharged"
+                                val dischargeKey = existingHeader(rows, "Discharge_Date", "Date Discharged")
+                                if (updated[dischargeKey].isNullOrBlank()) updated[dischargeKey] = java.time.LocalDate.now().toString()
+                                onRowsChanged(rows.map { if (it === p || it == p) updated else it })
+                            }) { Text("Discharge") }
+                            TextButton(onClick = { deleting = p }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") }
+                        }
                     }
                 }
             }
-            if (filtered.isEmpty()) item { EmptyState("No patients found. Import an Excel workbook from Settings.") }
+            if (filtered.isEmpty()) item { EmptyState("No patients found. Use + to add a patient or import an Excel workbook.") }
         }
+    }
+    if (adding || editing != null) {
+        val source = editing.orEmpty()
+        val fields = listOf(
+            "Patient name" to rowValue(source, "Patient", "Patient Name", "Name", "Name of Patient"),
+            "IP number" to patientIpDisplay(source),
+            "Age" to rowValue(source, "Age"),
+            "Sex" to rowValue(source, "Sex", "Gender"),
+            "Ward" to rowValue(source, "Ward", "Unit"),
+            "Bed" to rowValue(source, "Bed", "Bed No"),
+            "Diagnosis" to rowValue(source, "Diagnosis", "Dx"),
+            "Admission date" to rowValue(source, "Admission_Date", "Date of Admission", "DOA"),
+            "Outcome" to rowValue(source, "Outcome", "Status").ifBlank { "Admitted" }
+        )
+        RecordEditorDialog(
+            title = if (adding) "Add patient" else "Edit patient",
+            fields = fields,
+            onDismiss = { adding = false; editing = null },
+            onSave = { values ->
+                val newRow = source.toMutableMap()
+                val aliases = listOf(
+                    listOf("Patient", "Patient Name", "Name", "Name of Patient"),
+                    listOf("IP_No", "IP No", "IP Number", "IP", "Inpatient Number"),
+                    listOf("Age"), listOf("Sex", "Gender"), listOf("Ward", "Unit"), listOf("Bed", "Bed No"),
+                    listOf("Diagnosis", "Dx"), listOf("Admission_Date", "Date of Admission", "DOA"), listOf("Outcome", "Status")
+                )
+                fields.forEachIndexed { index, field ->
+                    val key = existingHeader(rows, *aliases[index].toTypedArray())
+                    if (values[index].isNotBlank() || index == 0) newRow[key] = values[index]
+                }
+                val updated = if (adding) rows + newRow else rows.map { if (it == source) newRow else it }
+                onRowsChanged(updated)
+                adding = false; editing = null
+            }
+        )
+    }
+    deleting?.let { p ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete patient?") },
+            text = { Text("This removes ${patientDisplay(p)} from the patient register. This cannot be undone.") },
+            confirmButton = { TextButton(onClick = { onRowsChanged(rows.filterNot { it == p }); deleting = null }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } }
+        )
     }
 }
 
 @Composable
-private fun InvestigationScreen(rows: List<Map<String,String>>) {
+private fun InvestigationScreen(rows: List<Map<String,String>>, onRowsChanged: (List<Map<String,String>>) -> Unit) {
     var query by remember { mutableStateOf("") }
-    val filtered = rows.filter { r -> listOf("Patient","Task_or_Test","Task","Ward/Bed","Status","IP_No").joinToString(" ") { r[it].orEmpty() }.contains(query, true) }
-    Column {
-        OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Search patient or investigation") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
+    var statusFilter by remember { mutableStateOf("All") }
+    var editing by remember { mutableStateOf<Map<String,String>?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<Map<String,String>?>(null) }
+    val statuses = listOf("All", "Pending", "Sample collected", "Sent", "Report received", "Completed")
+    val filtered = rows.filter { r ->
+        val status = rowValue(r, "Status").ifBlank { "Pending" }
+        listOf(patientDisplay(r), patientIpDisplay(r), rowValue(r, "Task_or_Test", "Task", "Test"), rowValue(r, "Ward/Bed", "Ward"), status).joinToString(" ").contains(query, true) &&
+            (statusFilter == "All" || status.equals(statusFilter, true))
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(query, { query = it }, modifier = Modifier.weight(1f), label = { Text("Search patient / investigation") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
+            Spacer(Modifier.width(8.dp))
+            FilledIconButton(onClick = { adding = true }) { Icon(Icons.Default.Add, "Add investigation") }
+        }
+        ScrollableTabRow(selectedTabIndex = statuses.indexOf(statusFilter), edgePadding = 0.dp) {
+            statuses.forEach { s -> MaterialTab(selected = statusFilter == s, onClick = { statusFilter = s }, text = { Text(s) }) }
+        }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
             items(filtered) { r ->
-                val status = r["Status"].orEmpty().ifBlank { "Pending" }
+                val status = rowValue(r, "Status").ifBlank { "Pending" }
                 Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
                     Column(Modifier.padding(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(r["Patient"].orEmpty(), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            AssistChip(onClick = {}, label = { Text(status) })
+                            Column(Modifier.weight(1f)) {
+                                Text(patientDisplay(r), fontWeight = FontWeight.Bold, color = Navy)
+                                Text("IP: ${patientIpDisplay(r)}", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                            }
+                            AssistChip(onClick = { editing = r }, label = { Text(status) })
                         }
-                        Text(r["Task_or_Test"] ?: r["Task"] ?: "", color = Navy)
-                        Text("${r["Ward/Bed"].orEmpty()}  •  Due: ${r["Expected_Report_Date"].orEmpty()}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                        Text(rowValue(r, "Task_or_Test", "Task", "Test"), color = Navy, fontWeight = FontWeight.SemiBold)
+                        Text("${rowValue(r, "Ward/Bed", "Ward")}  •  Due: ${rowValue(r, "Expected_Report_Date", "Expected Date")}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { editing = r }) { Text("Update") }
+                            TextButton(onClick = { deleting = r }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") }
+                        }
                     }
                 }
             }
-            if (filtered.isEmpty()) item { EmptyState("No investigation records. Import an Excel workbook from Settings.") }
+            if (filtered.isEmpty()) item { EmptyState("No matching investigations. Use + to add a task.") }
         }
     }
+    if (adding || editing != null) {
+        val source = editing.orEmpty()
+        val fields = listOf(
+            "Patient" to patientDisplay(source).takeUnless { it == "Patient" }.orEmpty(),
+            "IP number" to patientIpDisplay(source),
+            "Ward / Bed" to rowValue(source, "Ward/Bed", "Ward"),
+            "Investigation / Task" to rowValue(source, "Task_or_Test", "Task", "Test"),
+            "Type" to rowValue(source, "Type"),
+            "Date ordered (YYYY-MM-DD)" to rowValue(source, "Date_Ordered", "Date Ordered"),
+            "Priority" to rowValue(source, "Priority").ifBlank { "Routine" },
+            "Expected report date" to rowValue(source, "Expected_Report_Date", "Expected Date"),
+            "Status" to rowValue(source, "Status").ifBlank { "Pending" },
+            "Result / Notes" to rowValue(source, "Result", "Notes", "Report")
+        )
+        RecordEditorDialog(
+            title = if (adding) "Add investigation" else "Update investigation",
+            fields = fields,
+            onDismiss = { adding = false; editing = null },
+            onSave = { values ->
+                val aliases = listOf(
+                    listOf("Patient", "Patient Name", "Name"), listOf("IP_No", "IP No", "IP Number", "IP"),
+                    listOf("Ward/Bed", "Ward", "Bed"), listOf("Task_or_Test", "Task", "Test"),
+                    listOf("Type"), listOf("Date_Ordered", "Date Ordered"), listOf("Priority"),
+                    listOf("Expected_Report_Date", "Expected Date"), listOf("Status"),
+                    listOf("Result", "Notes", "Report")
+                )
+                val newRow = source.toMutableMap()
+                fields.forEachIndexed { i, f ->
+                    val key = existingHeader(rows, *aliases[i].toTypedArray())
+                    if (values[i].isNotBlank()) newRow[key] = values[i]
+                }
+                onRowsChanged(if (adding) rows + newRow else rows.map { if (it == source) newRow else it })
+                adding = false; editing = null
+            }
+        )
+    }
+    deleting?.let { r ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete investigation?") },
+            text = { Text("${rowValue(r, "Task_or_Test", "Task", "Test")} for ${patientDisplay(r)} will be removed.") },
+            confirmButton = { TextButton(onClick = { onRowsChanged(rows.filterNot { it == r }); deleting = null }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun RecordEditorDialog(
+    title: String,
+    fields: List<Pair<String,String>>,
+    onDismiss: () -> Unit,
+    onSave: (List<String>) -> Unit
+) {
+    val values = remember(title, fields) { fields.map { it.second }.toMutableStateList() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                fields.forEachIndexed { index, field ->
+                    OutlinedTextField(
+                        value = values[index],
+                        onValueChange = { values[index] = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(field.first) },
+                        singleLine = field.first !in listOf("Diagnosis", "Result / Notes")
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(values.toList()) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable
