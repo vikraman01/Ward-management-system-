@@ -3,6 +3,8 @@ package com.wardmanagement.app
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -17,9 +19,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val Navy = Color(0xFF12304A)
 private val Teal = Color(0xFF087E8B)
@@ -36,28 +41,53 @@ private enum class Tab(val label: String) { HOME("Home"), PATIENTS("Patients"), 
 
 @Composable
 private fun WardApp() {
+    val context = LocalContext.current
+    val store = remember { WardLocalStore(context) }
+    var sheets by remember { mutableStateOf(store.load()) }
     var tab by remember { mutableStateOf(Tab.HOME) }
     var config by remember { mutableStateOf(false) }
-    var endpoint by remember { mutableStateOf("") }
-    var token by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("Connect your Google Apps Script deployment to load live ward data.") }
-    var patients by remember { mutableStateOf(listOf<Map<String, String>>()) }
-    var investigations by remember { mutableStateOf(listOf<Map<String, String>>()) }
-    var census by remember { mutableStateOf(listOf<Map<String, String>>()) }
+    var message by remember { mutableStateOf(if (sheets.isEmpty()) "Import your ward Excel workbook to get started." else "Local workbook loaded • Offline mode") }
     val scope = rememberCoroutineScope()
+    val patients = sheets["Ward_Census_Master"] ?: sheets["Patient_Register"] ?: emptyList()
+    val investigations = sheets["Master_Log"] ?: sheets["Investigations"] ?: emptyList()
+    val census = sheets["Ward_Census_Master"] ?: patients
 
-    fun refresh() {
-        if (endpoint.isBlank() || token.isBlank()) { config = true; return }
-        busy = true
-        scope.launch {
-            try {
-                patients = SheetsApi(endpoint, token).list("Ward_Census_Master")
-                investigations = SheetsApi(endpoint, token).list("Master_Log")
-                census = patients
-                message = "Synced successfully"
-            } catch (e: Exception) { message = "Sync failed: ${e.message}" }
-            busy = false
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    val imported = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { WardXlsx.read(it) }
+                            ?: error("Unable to open the selected workbook")
+                    }
+                    withContext(Dispatchers.IO) { store.save(imported) }
+                    sheets = imported
+                    message = "Imported ${imported.size} worksheet(s) • Saved locally"
+                } catch (e: Exception) {
+                    message = "Import failed: ${e.message ?: "Invalid workbook"}"
+                } finally { busy = false }
+            }
+        }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { WardXlsx.write(it, sheets) }
+                            ?: error("Unable to create the Excel file")
+                    }
+                    message = "Excel workbook exported successfully"
+                } catch (e: Exception) {
+                    message = "Export failed: ${e.message ?: "Could not write workbook"}"
+                } finally { busy = false }
+            }
         }
     }
 
@@ -66,9 +96,9 @@ private fun WardApp() {
         topBar = {
             TopAppBarCompat(
                 title = "Ward Manager",
-                subtitle = "Department of Respiratory Medicine",
+                subtitle = "Offline • Local Excel workbook",
                 onSettings = { config = true },
-                onRefresh = { refresh() },
+                onRefresh = { if (sheets.isNotEmpty()) exportLauncher.launch("Ward_Manager_Backup.xlsx") else config = true },
                 busy = busy
             )
         },
@@ -95,7 +125,7 @@ private fun WardApp() {
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.labelMedium, color = Teal, modifier = Modifier.padding(vertical = 8.dp))
             when(tab) {
-                Tab.HOME -> HomeScreen(patients, investigations, onPatients = { tab = Tab.PATIENTS }, onTasks = { tab = Tab.TASKS }, onRefresh = ::refresh)
+                Tab.HOME -> HomeScreen(patients, investigations, onPatients = { tab = Tab.PATIENTS }, onTasks = { tab = Tab.TASKS }, onRefresh = { if (sheets.isNotEmpty()) exportLauncher.launch("Ward_Manager_Backup.xlsx") else config = true })
                 Tab.PATIENTS -> PatientScreen(patients)
                 Tab.TASKS -> InvestigationScreen(investigations)
                 Tab.XRAYS -> XrayArchiveScreen(patients)
@@ -108,16 +138,21 @@ private fun WardApp() {
     if (config) {
         AlertDialog(
             onDismissRequest = { config = false },
-            title = { Text("Connect Google Sheets") },
+            title = { Text("Excel & local data") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Paste the Apps Script Web App URL and access token.")
-                    OutlinedTextField(endpoint, { endpoint = it }, label = { Text("Web App URL") }, singleLine = true)
-                    OutlinedTextField(token, { token = it }, label = { Text("Access token") }, singleLine = true)
+                    Text("Import an existing .xlsx workbook or export a backup of the data stored on this phone.")
+                    Text("Worksheets and column headers are retained. The app keeps its own offline copy.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { config = false; importLauncher.launch(arrayOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel")) }, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
+                        Icon(Icons.Default.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("Import Excel workbook")
+                    }
+                    OutlinedButton(onClick = { config = false; if (sheets.isNotEmpty()) exportLauncher.launch("Ward_Manager_Backup.xlsx") }, modifier = Modifier.fillMaxWidth(), enabled = !busy && sheets.isNotEmpty()) {
+                        Icon(Icons.Default.FileDownload, null); Spacer(Modifier.width(8.dp)); Text("Export Excel workbook")
+                    }
+                    Text("Single-device mode • No Google Sheets, Apps Script or cloud sync.", color = Teal, style = MaterialTheme.typography.labelSmall)
                 }
             },
-            confirmButton = { TextButton(onClick = { config = false; refresh() }) { Text("Save & sync") } },
-            dismissButton = { TextButton(onClick = { config = false }) { Text("Cancel") } }
+            confirmButton = { TextButton(onClick = { config = false }) { Text("Close") } }
         )
     }
 }
@@ -159,7 +194,7 @@ private fun HomeScreen(patients: List<Map<String,String>>, tasks: List<Map<Strin
                     Spacer(Modifier.height(12.dp))
                     ActionRow("Patient register", "View admitted patients", Icons.Default.People, onPatients)
                     ActionRow("Investigation tracker", "Pending, due and overdue reports", Icons.Default.Science, onTasks)
-                    ActionRow("Refresh data", "Synchronise with Google Sheets", Icons.Default.Sync, onRefresh)
+                    ActionRow("Refresh data", "Export an Excel backup", Icons.Default.Sync, onRefresh)
                 }
             }
         }
@@ -220,7 +255,7 @@ private fun PatientScreen(rows: List<Map<String,String>>) {
                     }
                 }
             }
-            if (filtered.isEmpty()) item { EmptyState("No patients found") }
+            if (filtered.isEmpty()) item { EmptyState("No patients found. Import an Excel workbook from Settings.") }
         }
     }
 }
@@ -245,7 +280,7 @@ private fun InvestigationScreen(rows: List<Map<String,String>>) {
                     }
                 }
             }
-            if (filtered.isEmpty()) item { EmptyState("No investigation records. Connect your sheet or add records in Google Sheets.") }
+            if (filtered.isEmpty()) item { EmptyState("No investigation records. Import an Excel workbook from Settings.") }
         }
     }
 }
@@ -284,7 +319,7 @@ private fun ReportsScreen(patients: List<Map<String,String>>, tasks: List<Map<St
                 Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(ward.ifBlank { "Unassigned" }); Text(list.size.toString(), color = Teal, fontWeight = FontWeight.Bold) }
             }
         }
-        item { Text("For detailed monthly/yearly statistics and WhatsApp summaries, use the existing Google Sheets report links until the Apps Script reporting endpoint is enabled.", color = Color.Gray, style = MaterialTheme.typography.bodySmall) }
+        item { Text("Report summaries are generated from the locally imported workbook. Export the workbook to preserve your data.", color = Color.Gray, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
