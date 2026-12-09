@@ -145,7 +145,8 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     val scope = rememberCoroutineScope()
     var records by remember { mutableStateOf(store.all()) }
     var selectedPatient by remember { mutableStateOf<Map<String, String>?>(null) }
-    var patientMenu by remember { mutableStateOf(false) }
+    var addPatientPickerOpen by remember { mutableStateOf(false) }
+    var addPatientPickerQuery by remember { mutableStateOf("") }
     var archivePatientPickerOpen by remember { mutableStateOf(false) }
     var archivePatientPickerQuery by remember { mutableStateOf("") }
     var archivePatientKey by remember { mutableStateOf<String?>(null) }
@@ -228,15 +229,16 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Add imaging", fontWeight = FontWeight.Bold)
-                    Box {
-                        OutlinedButton(onClick = { patientMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text(selectedPatient?.let { "${patientName(it)} • ${patientIp(it)}" } ?: "Select patient", modifier = Modifier.weight(1f))
-                        }
-                        DropdownMenu(expanded = patientMenu, onDismissRequest = { patientMenu = false }) {
-                            patientOptions.forEach { p ->
-                                DropdownMenuItem(text = { Text("${patientName(p)} • ${patientIp(p)}") }, onClick = { selectedPatient = p; patientMenu = false })
-                            }
-                        }
+                    OutlinedButton(
+                        onClick = { addPatientPickerQuery = ""; addPatientPickerOpen = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            selectedPatient?.let { "${patientName(it)} • ${patientIp(it)}" } ?: "Select patient",
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1
+                        )
+                        Text("⌄")
                     }
                     OutlinedTextField(date, { date = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Date (YYYY-MM-DD)") }, singleLine = true)
                     Box {
@@ -351,6 +353,48 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                 )
             }
         }
+    }
+
+    if (addPatientPickerOpen) {
+        val matchingPatients = patientOptions.filter { patient ->
+            "${patientName(patient)} ${patientIp(patient)}".contains(addPatientPickerQuery, ignoreCase = true)
+        }
+        AlertDialog(
+            onDismissRequest = { addPatientPickerOpen = false },
+            title = { Text("Select patient") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = addPatientPickerQuery,
+                        onValueChange = { addPatientPickerQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Search patient name or IP number") }
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        matchingPatients.forEach { patient ->
+                            TextButton(
+                                onClick = {
+                                    selectedPatient = patient
+                                    addPatientPickerOpen = false
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(patientName(patient), fontWeight = FontWeight.SemiBold)
+                                    Text("IP: ${patientIp(patient).ifBlank { "Not recorded" }}", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                                }
+                            }
+                        }
+                        if (matchingPatients.isEmpty()) Text("No matching patients found in the imported workbook.", color = Color.Gray)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { addPatientPickerOpen = false }) { Text("Close") } }
+        )
     }
 
     if (archivePatientPickerOpen) {
