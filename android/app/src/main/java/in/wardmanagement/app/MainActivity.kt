@@ -32,7 +32,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Tab(val label: String) { HOME("Home"), PATIENTS("Patients"), TASKS("Investigations"), CENSUS("Census"), REPORTS("Reports") }
+private enum class Tab(val label: String) { HOME("Home"), PATIENTS("Patients"), TASKS("Investigations"), XRAYS("X-rays"), CENSUS("Census"), REPORTS("Reports") }
 
 @Composable
 private fun WardApp() {
@@ -82,6 +82,7 @@ private fun WardApp() {
                             Tab.HOME -> Icons.Default.Dashboard
                             Tab.PATIENTS -> Icons.Default.Groups
                             Tab.TASKS -> Icons.Default.Science
+                            Tab.XRAYS -> Icons.Default.Image
                             Tab.CENSUS -> Icons.Default.Assessment
                             Tab.REPORTS -> Icons.Default.Description
                         }, contentDescription = item.label) },
@@ -97,6 +98,7 @@ private fun WardApp() {
                 Tab.HOME -> HomeScreen(patients, investigations, onPatients = { tab = Tab.PATIENTS }, onTasks = { tab = Tab.TASKS }, onRefresh = ::refresh)
                 Tab.PATIENTS -> PatientScreen(patients)
                 Tab.TASKS -> InvestigationScreen(investigations)
+                Tab.XRAYS -> XrayArchiveScreen(patients)
                 Tab.CENSUS -> CensusScreen(census)
                 Tab.REPORTS -> ReportsScreen(patients, investigations)
             }
