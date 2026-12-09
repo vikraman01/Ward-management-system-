@@ -2,6 +2,8 @@ package com.wardmanagement.app
 
 import android.content.Context
 import android.net.Uri
+import android.widget.VideoView
+import android.media.MediaPlayer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -17,6 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,6 +30,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -52,6 +57,7 @@ private data class LocalXray(
     val notes: String,
     val filePath: String,
     val filename: String,
+    val mediaType: String = "image",
     val savedAt: Long
 )
 
@@ -75,20 +81,25 @@ private class LocalXrayStore(private val context: Context) {
                     notes = o.optString("notes"),
                     filePath = o.optString("filePath"),
                     filename = o.optString("filename"),
+                    mediaType = o.optString("mediaType", "image"),
                     savedAt = o.optLong("savedAt")
                 )
             }.filter { File(it.filePath).exists() }
         } catch (_: Exception) { emptyList() }
     }
 
-    fun add(uri: Uri, patientKey: String, patientName: String, ip: String, date: String, view: String, notes: String): LocalXray {
+    fun add(uri: Uri, patientKey: String, patientName: String, ip: String, date: String, view: String, notes: String, mediaType: String = "image"): LocalXray {
         val id = UUID.randomUUID().toString()
-        val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+        val mime = context.contentResolver.getType(uri) ?: if (mediaType == "video") "video/mp4" else "image/jpeg"
         val ext = when {
             mime.contains("png") -> "png"
             mime.contains("webp") -> "webp"
             mime.contains("heic") -> "heic"
-            else -> "jpg"
+            mime.contains("mp4") -> "mp4"
+            mime.contains("3gpp") -> "3gp"
+            mime.contains("quicktime") -> "mov"
+            mime.contains("webm") -> "webm"
+            else -> if (mediaType == "video") "mp4" else "jpg"
         }
         val file = File(folder, "$id.$ext")
         context.contentResolver.openInputStream(uri).use { input ->
@@ -97,7 +108,7 @@ private class LocalXrayStore(private val context: Context) {
             }
         }
         require(file.exists() && file.length() > 0L) { "The selected image could not be copied to app storage" }
-        val item = LocalXray(id, patientKey, patientName, ip, date, view, notes, file.absolutePath, file.name, System.currentTimeMillis())
+        val item = LocalXray(id, patientKey, patientName, ip, date, view, notes, file.absolutePath, file.name, mediaType, System.currentTimeMillis())
         write(all().plus(item))
         return item
     }
@@ -116,7 +127,7 @@ private class LocalXrayStore(private val context: Context) {
                 put("id", x.id); put("patientKey", x.patientKey); put("patientName", x.patientName)
                 put("ipNumber", x.ipNumber); put("dateTaken", x.dateTaken); put("view", x.view)
                 put("notes", x.notes); put("filePath", x.filePath); put("filename", x.filename)
-                put("savedAt", x.savedAt)
+                put("mediaType", x.mediaType); put("savedAt", x.savedAt)
             })
         }
         val temp = File(folder, "index.tmp")
@@ -146,6 +157,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<LocalXray?>(null) }
+    var videoPreview by remember { mutableStateOf<LocalXray?>(null) }
     var confirmDelete by remember { mutableStateOf<LocalXray?>(null) }
 
     fun field(p: Map<String, String>, vararg aliases: String): String {
@@ -177,6 +189,24 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
         }
     }
 
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val patient = selectedPatient
+        if (uri != null && patient != null) {
+            busy = true
+            error = null
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        store.add(uri, patientKey(patient), patientName(patient), patientIp(patient), date, "CT video", notes, "video")
+                    }
+                    records = withContext(Dispatchers.IO) { store.all() }
+                    notes = ""
+                } catch (e: Exception) { error = e.message ?: "Could not save CT video" }
+                busy = false
+            }
+        }
+    }
+
     val patientOptions = patientRows.distinctBy { patientKey(it) }.sortedBy { patientName(it) }
     val filtered = records.filter { record ->
         (archivePatientKey == null || record.patientKey == archivePatientKey) &&
@@ -197,7 +227,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Add X-ray", fontWeight = FontWeight.Bold)
+                    Text("Add imaging", fontWeight = FontWeight.Bold)
                     Box {
                         OutlinedButton(onClick = { patientMenu = true }, modifier = Modifier.fillMaxWidth()) {
                             Text(selectedPatient?.let { "${patientName(it)} • ${patientIp(it)}" } ?: "Select patient", modifier = Modifier.weight(1f))
@@ -224,6 +254,19 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                         Icon(Icons.Default.AddPhotoAlternate, null)
                         Spacer(Modifier.width(8.dp))
                         Text(if (busy) "Saving image…" else "Choose X-ray image")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (selectedPatient == null) error = "Select a patient first"
+                            else if (!date.matches(Regex("\\\\d{4}-\\\\d{2}-\\\\d{2}"))) error = "Enter date as YYYY-MM-DD"
+                            else videoPicker.launch("video/*")
+                        },
+                        enabled = !busy && patientOptions.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.VideoLibrary, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Choose CT video")
                     }
                     Text("Images are stored in this phone's private app storage. Export/backup the archive separately before uninstalling or clearing app data.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                     if (patientOptions.isEmpty()) Text("No patient records were detected in the imported workbook. Import the worksheet containing patient names and IP numbers.", color = Color(0xFFB45309), style = MaterialTheme.typography.bodySmall)
@@ -259,25 +302,38 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
         items(filtered, key = { it.id }) { x ->
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                    AsyncImage(
-                        model = File(x.filePath),
-                        contentDescription = "Chest X-ray for ${x.patientName}",
-                        modifier = Modifier.fillMaxWidth().height(190.dp).clickable { preview = x },
-                        contentScale = ContentScale.Fit,
-                        onError = { error = "The X-ray was saved, but this image format could not be previewed. Try a JPG or PNG copy." }
-                    )
+                    if (x.mediaType == "video") {
+                        Box(
+                            Modifier.fillMaxWidth().height(190.dp).background(Color(0xFF102A40), RoundedCornerShape(12.dp))
+                                .clickable { videoPreview = x },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(54.dp))
+                                Text("CT VIDEO • Tap to play", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    } else {
+                        AsyncImage(
+                            model = File(x.filePath),
+                            contentDescription = "Chest X-ray for ${x.patientName}",
+                            modifier = Modifier.fillMaxWidth().height(190.dp).clickable { preview = x },
+                            contentScale = ContentScale.Fit,
+                            onError = { error = "The X-ray was saved, but this image format could not be previewed. Try a JPG or PNG copy." }
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(x.patientName, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
                             Text("IP: ${x.ipNumber.ifBlank { "Not recorded" }}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
                         }
-                        AssistChip(onClick = { preview = x }, label = { Text(x.view) })
+                        AssistChip(onClick = { if (x.mediaType == "video") videoPreview = x else preview = x }, label = { Text(if (x.mediaType == "video") "CT video" else x.view) })
                     }
                     Text("${x.dateTaken} • ${x.filename}", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                     if (x.notes.isNotBlank()) Text(x.notes, modifier = Modifier.padding(top = 5.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { preview = x }) { Text("View full image") }
+                        TextButton(onClick = { if (x.mediaType == "video") videoPreview = x else preview = x }) { Text(if (x.mediaType == "video") "Play video" else "View full image") }
                         TextButton(onClick = { confirmDelete = x }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
                             Icon(Icons.Default.Delete, null); Text("Delete")
                         }
@@ -347,6 +403,9 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             onImageError = { error = "Image preview failed. Try a JPG or PNG copy." }
         )
     }
+    videoPreview?.let { video ->
+        VideoPlaybackDialog(video = video, onDismiss = { videoPreview = null })
+    }
     confirmDelete?.let { x ->
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
@@ -415,6 +474,43 @@ private fun ZoomableXrayDialog(
                 onClick = { scale = 1f; offsetX = 0f; offsetY = 0f },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)
             ) { Text("Reset zoom", color = Color.White) }
+        }
+    }
+}
+
+
+@Composable
+private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var playbackError by remember(video.id) { mutableStateOf(false) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            Modifier.fillMaxWidth().background(Color.Black, RoundedCornerShape(16.dp)).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(video.patientName, color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("${video.dateTaken} • CT video • IP: ${video.ipNumber}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                }
+                TextButton(onClick = onDismiss) { Text("Close", color = Color.White) }
+            }
+            AndroidView(
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        setVideoPath(video.filePath)
+                        setMediaController(android.widget.MediaController(ctx).also { it.setAnchorView(this) })
+                        setOnErrorListener { _, _, _ -> playbackError = true; true }
+                        setOnPreparedListener { player -> player.isLooping = false; start() }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 480.dp)
+            )
+            if (playbackError) Text("This video format could not be played on this device. MP4 (H.264/AAC) is recommended.", color = Color(0xFFFFCC80))
+            Text(video.filename, color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
