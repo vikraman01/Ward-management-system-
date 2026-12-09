@@ -8,6 +8,7 @@ Native Android application (Kotlin + Jetpack Compose) for the Ward Management Sy
 - Investigation tracker with search and status display
 - Current census view
 - Ward distribution report view
+- Offline patient-linked X-ray archive: import images from the Android picker, store private local copies, record date/view/notes, browse serial studies chronologically, preview and delete
 - Configurable Apps Script URL and access token
 
 ## Build
@@ -32,6 +33,12 @@ The API reads the existing sheets and their first-row headers. It does not repla
 - To-do list: `Today_ToDo`
 - Culture tracking: `Culture_Tracker`
 - Pending reports: `Pending_Reports`
+
+## X-ray archive (initial local-storage stage)
+
+The X-ray archive is a separate tab in the Android app. It uses the synced patient register to associate each image with a patient (IP number, with patient name as a fallback). Images are copied into the app's private internal storage under `files/xray_archive/`; metadata is kept in a local JSON index. Images can be added, searched, previewed and deleted while offline. The initial version does not upload X-rays to Google Drive or sync them between phones. Images and the index are removed if the app is uninstalled or its app data is cleared; implement a controlled encrypted backup/export before relying on this as the sole archive.
+
+The archive follows the X-ray repository's clinical workflow (patient-linked serial studies, date, AP/PA/Lateral view and notes), while using local Android storage first. Android's system document picker is used for user-selected images, avoiding broad storage permissions.
 
 ## Important
 This first Android implementation is a read-focused companion. It does not yet write clinical records, mark results complete, create admissions, generate PDF/Excel exports, or send WhatsApp messages from the app. Those write/report flows should be added after validating the workbook headers and deployment access. Do not put real patient data into a public test deployment. Use a restricted deployment and secure token handling; a token embedded in a distributed APK can be extracted, so production use should move authentication to per-user identity / a protected backend.
