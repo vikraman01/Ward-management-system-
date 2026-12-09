@@ -49,7 +49,16 @@ private fun WardApp() {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf(if (sheets.isEmpty()) "Import your ward Excel workbook to get started." else "Local workbook loaded • Offline mode") }
     val scope = rememberCoroutineScope()
-    val patients = sheets["Ward_Census_Master"] ?: sheets["Patient_Register"] ?: emptyList()
+    val namedPatients = sheets["Ward_Census_Master"] ?: sheets["Patient_Register"]
+    val detectedPatients = sheets.entries
+        .filter { (_, rows) -> rows.isNotEmpty() }
+        .maxByOrNull { (_, rows) ->
+            val headers = rows.first().keys.map { it.trim().lowercase().replace(Regex("[^a-z0-9]"), "") }.toSet()
+            (if (headers.any { it in setOf("patient", "patientname", "name", "nameofpatient") }) 3 else 0) +
+            (if (headers.any { it in setOf("ip", "ipno", "ipnumber", "ipnoofpatient", "inpatientnumber") }) 2 else 0) +
+            (if (headers.any { it in setOf("ward", "wardbed", "bed", "unit") }) 1 else 0)
+        }?.value
+    val patients = namedPatients?.takeIf { it.isNotEmpty() } ?: detectedPatients.orEmpty()
     val investigations = sheets["Master_Log"] ?: sheets["Investigations"] ?: emptyList()
     val census = sheets["Ward_Census_Master"] ?: patients
 
