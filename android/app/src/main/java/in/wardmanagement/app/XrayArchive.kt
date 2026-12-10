@@ -45,7 +45,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
-import java.io.InputStream
 import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -233,7 +232,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                 try {
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openOutputStream(uri)?.use { store.exportBackup(it) }
-                            ?: error("Unable to create backup file")
+                            ?: throw IllegalStateException("Unable to create backup file")
                     }
                     error = "Backup exported successfully."
                 } catch (e: Exception) { error = e.message ?: "Backup export failed" }
@@ -248,7 +247,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                 try {
                     val count = withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(uri)?.use { store.restoreBackup(it) }
-                            ?: error("Unable to read selected backup")
+                            ?: throw IllegalStateException("Unable to read selected backup")
                     }
                     records = withContext(Dispatchers.IO) { store.all() }
                     error = "Backup restored. Archive now contains ${records.size} item(s)."
