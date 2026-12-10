@@ -94,6 +94,11 @@ object TelegramConfigStore {
         else "Configured • automatic upload OFF"
     }
 
+    fun credentialsForViewing(context: Context): String? {
+        val encrypted = prefs(context).getString(KEY_TOKEN, null) ?: return null
+        return decrypt(encrypted)
+    }
+
     fun credentials(context: Context): Triple<String, String, Boolean>? {
         val p = prefs(context)
         val encrypted = p.getString(KEY_TOKEN, null) ?: return null
@@ -110,6 +115,32 @@ object TelegramUploadRegistry {
     }
     fun get(context: Context, filename: String): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(filename, "").orEmpty()
+}
+
+object TelegramRemoteFile {
+    fun download(context: Context, fileId: String, originalName: String): File {
+        val token = TelegramConfigStore.credentialsForViewing(context)
+            ?: throw IllegalStateException("Telegram configuration is missing")
+        val encodedId = java.net.URLEncoder.encode(fileId, "UTF-8")
+        val api = URL("https://api.telegram.org/bot$token/getFile?file_id=$encodedId").openConnection() as HttpURLConnection
+        api.connectTimeout = 20000
+        api.readTimeout = 30000
+        val apiResponse = api.inputStream.bufferedReader().use { it.readText() }
+        api.disconnect()
+        val json = JSONObject(apiResponse)
+        if (!json.optBoolean("ok")) throw IllegalStateException(json.optString("description", "Telegram getFile failed"))
+        val path = json.getJSONObject("result").getString("file_path")
+        val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
+        val output = File(folder, "telegram_view_${System.currentTimeMillis()}_$safeName")
+        val download = URL("https://api.telegram.org/file/bot$token/$path").openConnection() as HttpURLConnection
+        download.connectTimeout = 20000
+        download.readTimeout = 120000
+        download.inputStream.use { input -> output.outputStream().use { input.copyTo(it) } }
+        download.disconnect()
+        if (!output.exists() || output.length() == 0L) throw IllegalStateException("Downloaded Telegram file is empty")
+        return output
+    }
 }
 
 object TelegramUploadQueue {
