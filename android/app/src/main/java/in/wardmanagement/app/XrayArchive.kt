@@ -227,6 +227,25 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     var preview by remember { mutableStateOf<LocalXray?>(null) }
     var confirmDelete by remember { mutableStateOf<LocalXray?>(null) }
     var exportSelection by remember { mutableStateOf<List<LocalXray>>(emptyList()) }
+    var telegramStatus by remember { mutableStateOf(TelegramConfigStore.status(context)) }
+    val telegramConfigPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    val jsonText = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            ?: throw IllegalStateException("Unable to read Telegram configuration file")
+                    }
+                    withContext(Dispatchers.IO) { TelegramConfigStore.importConfig(context, jsonText) }
+                    telegramStatus = TelegramConfigStore.status(context)
+                    error = "Telegram configuration imported. Test with a non-patient file before enabling clinical uploads."
+                } catch (e: Exception) {
+                    error = e.message ?: "Telegram configuration import failed"
+                } finally { busy = false }
+            }
+        }
+    }
     val backupExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) {
             busy = true
@@ -279,6 +298,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     val saved = withContext(Dispatchers.IO) {
                         store.add(uri, patientKey(patient), patientName(patient), patientIp(patient), date, view, notes)
                     }
+                    TelegramUploadQueue.enqueue(context, File(saved.filePath))
                     records = withContext(Dispatchers.IO) { store.all() }
                     notes = ""
                     preview = saved
@@ -295,9 +315,10 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             error = null
             scope.launch {
                 try {
-                    withContext(Dispatchers.IO) {
+                    val saved = withContext(Dispatchers.IO) {
                         store.add(uri, patientKey(patient), patientName(patient), patientIp(patient), date, "CT video", notes, "video")
                     }
+                    TelegramUploadQueue.enqueue(context, File(saved.filePath))
                     records = withContext(Dispatchers.IO) { store.all() }
                     notes = ""
                 } catch (e: Exception) { error = e.message ?: "Could not save CT video" }
@@ -381,6 +402,15 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                         ) { Text("Restore backup") }
                     }
                     Text("Backup includes X-ray images, CT videos and patient links. Keep the ZIP secure because it may contain identifiable patient information.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                    Divider()
+                    Text("Telegram automatic backup", fontWeight = FontWeight.Bold)
+                    Text(telegramStatus, color = if (telegramStatus.contains("ON")) Color(0xFF087E8B) else Color.Gray, style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(
+                        onClick = { telegramConfigPicker.launch(arrayOf("application/json", "text/json", "text/plain")) },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Import Telegram config JSON") }
+                    Text("Uploads are queued on this phone when imaging is saved and a network is available. Original files are sent as documents without patient details in the caption.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                     if (patientOptions.isEmpty()) Text("No patient records were detected in the imported workbook. Import the worksheet containing patient names and IP numbers.", color = Color(0xFFB45309), style = MaterialTheme.typography.bodySmall)
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
