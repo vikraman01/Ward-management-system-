@@ -123,10 +123,10 @@ private class LocalXrayStore(private val context: Context) {
         write(remaining)
     }
 
-    fun exportBackup(output: OutputStream) {
+    fun exportBackup(output: OutputStream, selected: List<LocalXray> = all()) {
         ZipOutputStream(output.buffered()).use { zip ->
             val manifest = JSONArray()
-            all().forEach { item ->
+            selected.forEach { item ->
                 val file = File(item.filePath)
                 if (!file.exists()) return@forEach
                 val entryName = "files/${item.id}.${file.extension}"
@@ -225,13 +225,14 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     var error by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<LocalXray?>(null) }
     var confirmDelete by remember { mutableStateOf<LocalXray?>(null) }
+    var exportSelection by remember { mutableStateOf<List<LocalXray>>(emptyList()) }
     val backupExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) {
             busy = true
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri)?.use { store.exportBackup(it) }
+                        context.contentResolver.openOutputStream(uri)?.use { store.exportBackup(it, exportSelection) }
                             ?: throw IllegalStateException("Unable to create backup file")
                     }
                     error = "Backup exported successfully."
@@ -368,7 +369,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            onClick = { backupExporter.launch("WardManager_Xray_CT_Backup.zip") },
+                            onClick = { exportSelection = records; backupExporter.launch("WardManager_Xray_CT_Backup.zip") },
                             enabled = !busy && records.isNotEmpty(),
                             modifier = Modifier.weight(1f)
                         ) { Text("Export backup") }
@@ -407,6 +408,14 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     singleLine = true
                 )
                 Text("${filtered.size} stored X-ray(s)", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
+                if (archivePatientKey != null) {
+                    val patientRecords = filtered
+                    val patientLabel = patientRecords.firstOrNull()?.patientName?.replace(Regex("[^A-Za-z0-9_-]"), "_") ?: "Patient"
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { exportSelection = patientRecords.filter { it.mediaType != "video" }; backupExporter.launch(patientLabel + "_Xray.zip") }, enabled = !busy && patientRecords.any { it.mediaType != "video" }, modifier = Modifier.weight(1f)) { Text("Export patient X-rays") }
+                        OutlinedButton(onClick = { exportSelection = patientRecords.filter { it.mediaType == "video" }; backupExporter.launch(patientLabel + "_CT.zip") }, enabled = !busy && patientRecords.any { it.mediaType == "video" }, modifier = Modifier.weight(1f)) { Text("Export patient CT") }
+                    }
+                }
             }
         }
         items(filtered, key = { it.id }) { x ->
