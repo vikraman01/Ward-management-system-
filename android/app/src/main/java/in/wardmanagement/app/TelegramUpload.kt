@@ -103,11 +103,24 @@ object TelegramConfigStore {
     }
 }
 
+object TelegramUploadRegistry {
+    private const val PREFS = "telegram_uploaded_file_ids"
+    fun put(context: Context, filename: String, fileId: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(filename, fileId).apply()
+    }
+    fun get(context: Context, filename: String): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(filename, "").orEmpty()
+}
+
 object TelegramUploadQueue {
-    fun enqueue(context: Context, file: File) {
+    fun enqueue(context: Context, file: File, patientName: String, age: String, sex: String, ip: String, date: String, view: String, notes: String) {
         if (!file.exists() || !file.isFile) return
         val request = OneTimeWorkRequestBuilder<TelegramUploadWorker>()
-            .setInputData(Data.Builder().putString(TelegramUploadWorker.KEY_PATH, file.absolutePath).build())
+            .setInputData(Data.Builder()
+                .putString(TelegramUploadWorker.KEY_PATH, file.absolutePath)
+                .putString("patient_name", patientName).putString("patient_age", age)
+                .putString("patient_sex", sex).putString("patient_ip", ip)
+                .putString("study_date", date).putString("view", view).putString("notes", notes).build())
             .setConstraints(
                 Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             ).build()
@@ -134,7 +147,17 @@ class TelegramUploadWorker(
             val credentials = TelegramConfigStore.credentials(applicationContext)
                 ?: return@withContext Result.success()
             val (token, channel, protect) = credentials
-            upload(file, token, channel, protect)
+            val caption = buildString {
+                append("Patient: ").append(inputData.getString("patient_name").orEmpty())
+                append("\\nAge: ").append(inputData.getString("patient_age").orEmpty().ifBlank { "Not recorded" })
+                append("\\nSex: ").append(inputData.getString("patient_sex").orEmpty().ifBlank { "Not recorded" })
+                append("\\nIP No: ").append(inputData.getString("patient_ip").orEmpty().ifBlank { "Not recorded" })
+                append("\\nDate: ").append(inputData.getString("study_date").orEmpty())
+                append("\\nStudy: ").append(inputData.getString("view").orEmpty())
+                inputData.getString("notes")?.takeIf { it.isNotBlank() }?.let { append("\\nNotes: ").append(it) }
+            }
+            val telegramFileId = upload(file, token, channel, protect, caption)
+            TelegramUploadRegistry.put(applicationContext, file.name, telegramFileId)
             Result.success()
         } catch (e: Exception) {
             if (runAttemptCount < 5) Result.retry()
@@ -142,7 +165,7 @@ class TelegramUploadWorker(
         }
     }
 
-    private fun upload(file: File, token: String, channel: String, protect: Boolean) {
+    private fun upload(file: File, token: String, channel: String, protect: Boolean, caption: String): String {
         val boundary = "WardManager${System.currentTimeMillis()}"
         val connection = (URL("https://api.telegram.org/bot$token/sendDocument").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -160,6 +183,7 @@ class TelegramUploadWorker(
             }
             field("chat_id", channel)
             field("protect_content", protect.toString())
+            field("caption", caption)
             out.writeBytes("--$boundary\r\n")
             out.writeBytes("Content-Disposition: form-data; name=\"document\"; filename=\"${file.name}\"\r\n")
             out.writeBytes("Content-Type: application/octet-stream\r\n\r\n")
@@ -175,6 +199,11 @@ class TelegramUploadWorker(
         if (code !in 200..299 || !json.optBoolean("ok", false)) {
             throw IllegalStateException(json.optString("description", "Telegram API error (HTTP $code)"))
         }
+        val result = json.optJSONObject("result") ?: throw IllegalStateException("Telegram response has no result")
+        val document = result.optJSONObject("document") ?: result.optJSONObject("video")
+            ?: throw IllegalStateException("Telegram response has no document/video")
+        return document.optString("file_id").takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Telegram did not return a file_id")
     }
 
     companion object {
