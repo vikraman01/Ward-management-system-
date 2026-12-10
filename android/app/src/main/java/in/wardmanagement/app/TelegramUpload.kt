@@ -1,0 +1,184 @@
+package com.wardmanagement.app
+
+import android.content.Context
+import android.util.Base64
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.Data
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.ExistingWorkPolicy
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.DataOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.spec.GCMParameterSpec
+
+object TelegramConfigStore {
+    private const val PREFS = "telegram_upload_config"
+    private const val KEY_TOKEN = "encrypted_bot_token"
+    private const val KEY_CHANNEL = "channel_id"
+    private const val KEY_AUTO = "auto_upload"
+    private const val KEY_PROTECT = "protect_content"
+    private const val ALIAS = "ward_manager_telegram_key"
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private fun secretKey(): java.security.Key {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        ks.getKey(ALIAS, null)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    private fun encrypt(value: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        val combined = cipher.iv + encrypted
+        return Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
+
+    private fun decrypt(value: String): String {
+        val combined = Base64.decode(value, Base64.NO_WRAP)
+        require(combined.size > 12) { "Stored Telegram token is invalid" }
+        val iv = combined.copyOfRange(0, 12)
+        val encrypted = combined.copyOfRange(12, combined.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
+        return cipher.doFinal(encrypted).toString(Charsets.UTF_8)
+    }
+
+    fun importConfig(context: Context, jsonText: String) {
+        val json = JSONObject(jsonText)
+        val token = json.optString("bot_token").trim()
+        val channel = json.optString("channel_id").trim()
+        require(Regex("[0-9]{5,}:[A-Za-z0-9_-]{20,}").matches(token)) {
+            "Invalid Telegram bot token in configuration"
+        }
+        require(channel.isNotBlank()) { "Telegram channel_id is required" }
+        prefs(context).edit()
+            .putString(KEY_TOKEN, encrypt(token))
+            .putString(KEY_CHANNEL, channel)
+            .putBoolean(KEY_AUTO, json.optBoolean("auto_upload", true))
+            .putBoolean(KEY_PROTECT, json.optBoolean("protect_content", true))
+            .apply()
+    }
+
+    fun status(context: Context): String {
+        val p = prefs(context)
+        return if (p.getString(KEY_TOKEN, null).isNullOrBlank() ||
+            p.getString(KEY_CHANNEL, null).isNullOrBlank()
+        ) "Not configured"
+        else if (p.getBoolean(KEY_AUTO, true)) "Configured • automatic upload ON"
+        else "Configured • automatic upload OFF"
+    }
+
+    fun credentials(context: Context): Triple<String, String, Boolean>? {
+        val p = prefs(context)
+        val encrypted = p.getString(KEY_TOKEN, null) ?: return null
+        val channel = p.getString(KEY_CHANNEL, null) ?: return null
+        if (!p.getBoolean(KEY_AUTO, true)) return null
+        return Triple(decrypt(encrypted), channel, p.getBoolean(KEY_PROTECT, true))
+    }
+}
+
+object TelegramUploadQueue {
+    fun enqueue(context: Context, file: File) {
+        if (!file.exists() || !file.isFile) return
+        val request = OneTimeWorkRequestBuilder<TelegramUploadWorker>()
+            .setInputData(Data.Builder().putString(TelegramUploadWorker.KEY_PATH, file.absolutePath).build())
+            .setConstraints(
+                Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+            ).build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "telegram_upload_${file.name}",
+            ExistingWorkPolicy.KEEP,
+            request
+        )
+    }
+}
+
+class TelegramUploadWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        try {
+            val file = File(inputData.getString(KEY_PATH).orEmpty())
+            if (!file.exists() || !file.isFile) return@withContext Result.failure()
+            if (file.length() > MAX_BYTES) return@withContext Result.failure(
+                Data.Builder().putString("message", "File exceeds Telegram Bot API 50 MB limit").build()
+            )
+            val credentials = TelegramConfigStore.credentials(applicationContext)
+                ?: return@withContext Result.success()
+            val (token, channel, protect) = credentials
+            upload(file, token, channel, protect)
+            Result.success()
+        } catch (e: Exception) {
+            if (runAttemptCount < 5) Result.retry()
+            else Result.failure(Data.Builder().putString("message", e.message ?: "Telegram upload failed").build())
+        }
+    }
+
+    private fun upload(file: File, token: String, channel: String, protect: Boolean) {
+        val boundary = "WardManager${System.currentTimeMillis()}"
+        val connection = (URL("https://api.telegram.org/bot$token/sendDocument").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 30_000
+            readTimeout = 120_000
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        }
+        DataOutputStream(connection.outputStream).use { out ->
+            fun field(name: String, value: String) {
+                out.writeBytes("--$boundary\r\n")
+                out.writeBytes("Content-Disposition: form-data; name=\"$name\"\r\n\r\n")
+                out.write(value.toByteArray(Charsets.UTF_8))
+                out.writeBytes("\r\n")
+            }
+            field("chat_id", channel)
+            field("protect_content", protect.toString())
+            out.writeBytes("--$boundary\r\n")
+            out.writeBytes("Content-Disposition: form-data; name=\"document\"; filename=\"${file.name}\"\r\n")
+            out.writeBytes("Content-Type: application/octet-stream\r\n\r\n")
+            file.inputStream().buffered().use { it.copyTo(out) }
+            out.writeBytes("\r\n--$boundary--\r\n")
+            out.flush()
+        }
+        val code = connection.responseCode
+        val response = (if (code in 200..299) connection.inputStream else connection.errorStream)
+            ?.bufferedReader()?.use { it.readText() }.orEmpty()
+        connection.disconnect()
+        val json = JSONObject(response)
+        if (code !in 200..299 || !json.optBoolean("ok", false)) {
+            throw IllegalStateException(json.optString("description", "Telegram API error (HTTP $code)"))
+        }
+    }
+
+    companion object {
+        const val KEY_PATH = "file_path"
+        private const val MAX_BYTES = 50L * 1024L * 1024L
+    }
+}
