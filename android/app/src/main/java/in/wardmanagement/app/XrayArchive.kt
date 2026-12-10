@@ -8,7 +8,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -26,8 +25,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -35,10 +32,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.media3.common.MediaItem
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -538,8 +535,7 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
     var isPlaying by remember(video.id) { mutableStateOf(true) }
     var playbackSpeed by remember(video.id) { mutableFloatStateOf(1f) }
     var zoom by remember(video.id) { mutableFloatStateOf(1f) }
-    var offsetX by remember(video.id) { mutableFloatStateOf(0f) }
-    var offsetY by remember(video.id) { mutableFloatStateOf(0f) }
+    var playerError by remember(video.id) { mutableStateOf<String?>(null) }
 
     DisposableEffect(video.id, activity) {
         val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -547,16 +543,20 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
         onDispose { activity?.requestedOrientation = previousOrientation }
     }
 
-    val player = remember(video.id) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.fromFile(File(video.filePath))))
-            setPlaybackSpeed(1f)
-            prepare()
-            playWhenReady = true
-        }
+    val libVlc = remember(video.id) {
+        LibVLC(context, arrayListOf("--no-drop-late-frames", "--no-skip-frames", "--avcodec-hw=any"))
     }
-    DisposableEffect(player) {
-        onDispose { player.release() }
+    val mediaPlayer = remember(video.id) { MediaPlayer(libVlc) }
+
+    DisposableEffect(mediaPlayer, libVlc) {
+        onDispose {
+            try {
+                mediaPlayer.stop()
+                mediaPlayer.detachViews()
+                mediaPlayer.release()
+            } catch (_: Exception) { }
+            libVlc.release()
+        }
     }
 
     Dialog(
@@ -566,34 +566,33 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        player = player
-                        useController = true
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(video.id) {
-                        detectTransformGestures { _, pan, zoomChange, _ ->
-                            val nextZoom = (zoom * zoomChange).coerceIn(1f, 5f)
-                            zoom = nextZoom
-                            if (nextZoom <= 1f) {
-                                offsetX = 0f
-                                offsetY = 0f
-                            } else {
-                                offsetX += pan.x
-                                offsetY += pan.y
-                            }
+                    VLCVideoLayout(ctx).apply {
+                        try {
+                            mediaPlayer.attachViews(this, null, false, false)
+                            val media = Media(libVlc, Uri.fromFile(File(video.filePath)))
+                            mediaPlayer.media = media
+                            media.release()
+                            mediaPlayer.setRate(1f)
+                            mediaPlayer.play()
+                        } catch (e: Exception) {
+                            playerError = e.message ?: "VLC could not open this video"
                         }
                     }
-                    .graphicsLayer {
-                        scaleX = zoom
-                        scaleY = zoom
-                        translationX = offsetX
-                        translationY = offsetY
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Compose receives gestures above the native VLC surface.
+            Box(
+                Modifier.fillMaxSize().pointerInput(video.id) {
+                    detectTransformGestures { _, _, zoomChange, _ ->
+                        val nextZoom = (zoom * zoomChange).coerceIn(1f, 5f)
+                        zoom = nextZoom
+                        try {
+                            mediaPlayer.setScale(if (nextZoom <= 1.01f) 0f else nextZoom)
+                        } catch (_: Exception) { }
                     }
+                }
             )
 
             Column(
@@ -608,7 +607,7 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
                     }
                     TextButton(onClick = onDismiss) { Text("Close", color = Color.White) }
                 }
-                Text("Pinch with two fingers to zoom • Drag to pan", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                Text("Pinch with two fingers to zoom • VLC video engine", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
             }
 
             Row(
@@ -619,7 +618,7 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 TextButton(onClick = {
-                    if (isPlaying) player.pause() else player.play()
+                    if (isPlaying) mediaPlayer.pause() else mediaPlayer.play()
                     isPlaying = !isPlaying
                 }) { Text(if (isPlaying) "Pause" else "Play", color = Color.White) }
                 Text("Speed", color = Color.White, style = MaterialTheme.typography.labelMedium)
@@ -628,7 +627,7 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
                         selected = playbackSpeed == speed,
                         onClick = {
                             playbackSpeed = speed
-                            player.setPlaybackSpeed(speed)
+                            try { mediaPlayer.setRate(speed) } catch (_: Exception) { }
                         },
                         label = { Text(if (speed == 1f) "1×" else "${speed}×") },
                         colors = FilterChipDefaults.filterChipColors(
@@ -638,7 +637,18 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
                         )
                     )
                 }
-                TextButton(onClick = { zoom = 1f; offsetX = 0f; offsetY = 0f }) { Text("Reset zoom", color = Color.White) }
+                TextButton(onClick = {
+                    zoom = 1f
+                    try { mediaPlayer.setScale(0f) } catch (_: Exception) { }
+                }) { Text("Reset zoom", color = Color.White) }
+            }
+
+            playerError?.let { message ->
+                Text(
+                    "VLC playback error: $message",
+                    color = Color.White,
+                    modifier = Modifier.align(Alignment.Center).background(Color(0xCC8B0000)).padding(16.dp)
+                )
             }
         }
     }
