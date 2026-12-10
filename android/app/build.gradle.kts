@@ -5,7 +5,7 @@ plugins {
 }
 android {
     namespace = "com.wardmanagement.app"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
         applicationId = "com.wardmanagement.app"
         minSdk = 26
