@@ -350,6 +350,52 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             }
         }
     }
+    val metadataExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { store.exportMetadata(it) }
+                            ?: throw IllegalStateException("Unable to create metadata file")
+                    }
+                    error = "Metadata JSON exported. Keep it secure; it contains patient-identifiable information."
+                } catch (e: Exception) { error = e.message ?: "Metadata export failed" }
+                busy = false
+            }
+        }
+    }
+    val csvExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { store.exportCsv(it) }
+                            ?: throw IllegalStateException("Unable to create CSV file")
+                    }
+                    error = "CSV metadata exported."
+                } catch (e: Exception) { error = e.message ?: "CSV export failed" }
+                busy = false
+            }
+        }
+    }
+    val metadataImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    val count = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { store.importMetadata(it) }
+                            ?: throw IllegalStateException("Unable to read metadata file")
+                    }
+                    records = withContext(Dispatchers.IO) { store.all() }
+                    error = "Metadata imported. $count record(s) processed."
+                } catch (e: Exception) { error = e.message ?: "Metadata import failed" }
+                busy = false
+            }
+        }
+    }
     val backupImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             busy = true
@@ -482,6 +528,23 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
+                            onClick = { metadataExporter.launch("WardManager_Xray_Metadata.json") },
+                            enabled = !busy && records.isNotEmpty(),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Export metadata JSON") }
+                        OutlinedButton(
+                            onClick = { csvExporter.launch("WardManager_Xray_Metadata.csv") },
+                            enabled = !busy && records.isNotEmpty(),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Export CSV") }
+                    }
+                    OutlinedButton(
+                        onClick = { metadataImporter.launch(arrayOf("application/json", "text/json", "text/plain")) },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Import metadata JSON") }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
                             onClick = { exportSelection = records; backupExporter.launch("WardManager_Xray_CT_Backup.zip") },
                             enabled = !busy && records.isNotEmpty(),
                             modifier = Modifier.weight(1f)
@@ -492,7 +555,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                             modifier = Modifier.weight(1f)
                         ) { Text("Restore backup") }
                     }
-                    Text("Backup includes X-ray images, CT videos and patient links. Keep the ZIP secure because it may contain identifiable patient information.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                    Text("Metadata exports include every archive record, including Telegram-only items, but no images or videos. ZIP backup includes media when locally available. Keep exports secure because they contain identifiable patient information.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                     Divider()
                     Text("Telegram automatic backup", fontWeight = FontWeight.Bold)
                     Text(telegramStatus, color = if (telegramStatus.contains("ON")) Color(0xFF087E8B) else Color.Gray, style = MaterialTheme.typography.bodySmall)
@@ -543,7 +606,19 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
         items(filtered, key = { it.id }) { x ->
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                    if (x.mediaType == "video") {
+                    val localAvailable = x.filePath.isNotBlank() && File(x.filePath).exists()
+                    if (!localAvailable) {
+                        Box(
+                            Modifier.fillMaxWidth().height(150.dp).background(Color(0xFFEAF1F6), RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.Cloud, null, tint = Color(0xFF246B8E), modifier = Modifier.size(38.dp))
+                                Text("Local copy not stored on this device", fontWeight = FontWeight.SemiBold, color = Color(0xFF12304A))
+                                Text("Metadata retained in archive", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                            }
+                        }
+                    } else if (x.mediaType == "video") {
                         Box(
                             Modifier.fillMaxWidth().height(190.dp).background(Color(0xFF102A40), RoundedCornerShape(12.dp))
                                 .clickable { openVideoExternally(context, x) { error = it } },
@@ -575,7 +650,9 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     if (x.notes.isNotBlank()) Text(x.notes, modifier = Modifier.padding(top = 5.dp))
                     val telegramFileId = TelegramUploadRegistry.get(context, x.filename)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { if (x.mediaType == "video") openVideoExternally(context, x) { error = it } else preview = x }) { Text(if (x.mediaType == "video") "Play video" else "View full image") }
+                        if (localAvailable) {
+                            TextButton(onClick = { if (x.mediaType == "video") openVideoExternally(context, x) { error = it } else preview = x }) { Text(if (x.mediaType == "video") "Play video" else "View full image") }
+                        }
                         if (telegramFileId.isNotBlank()) {
                             TextButton(onClick = {
                                 busy = true
@@ -712,10 +789,10 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             text = { Text("A Telegram file ID is saved for this item. This removes only the copy stored on this device. The Telegram channel copy and saved file ID remain. Confirm that the upload is visible before continuing.") },
             confirmButton = {
                 TextButton(onClick = {
-                    store.delete(x.id)
+                    store.deleteLocalCopy(x.id)
                     records = store.all()
                     confirmDeleteLocal = null
-                    error = "Local copy deleted. Telegram copy remains available."
+                    error = "Local media deleted. Metadata and Telegram reference remain in the archive."
                 }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete local copy") }
             },
             dismissButton = { TextButton(onClick = { confirmDeleteLocal = null }) { Text("Cancel") } }
@@ -725,7 +802,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text("Delete this X-ray?") },
-            text = { Text("This permanently deletes the locally stored image for ${x.patientName}.") },
+            text = { Text("This permanently removes the archive record for ${x.patientName} from this device. It does not delete the Telegram channel copy.") },
             confirmButton = { TextButton(onClick = { store.delete(x.id); records = store.all(); confirmDelete = null }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } }
         )
