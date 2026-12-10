@@ -92,7 +92,7 @@ private class LocalXrayStore(private val context: Context) {
                     mediaType = o.optString("mediaType", "image"),
                     savedAt = o.optLong("savedAt")
                 )
-            }.filter { File(it.filePath).exists() }
+            }
         } catch (_: Exception) { emptyList() }
     }
 
@@ -121,11 +121,87 @@ private class LocalXrayStore(private val context: Context) {
         return item
     }
 
+    fun deleteLocalCopy(id: String) {
+        val items = all().map { item ->
+            if (item.id == id) {
+                if (item.filePath.isNotBlank()) File(item.filePath).delete()
+                item.copy(filePath = "")
+            } else item
+        }
+        write(items)
+    }
+
     fun delete(id: String) {
         val remaining = all().filterNot { item ->
-            if (item.id == id) { File(item.filePath).delete(); true } else false
+            if (item.id == id) { if (item.filePath.isNotBlank()) File(item.filePath).delete(); true } else false
         }
         write(remaining)
+    }
+
+    fun exportMetadata(output: OutputStream) {
+        val root = JSONObject().apply {
+            put("format", "ward-manager-xray-metadata")
+            put("schemaVersion", 1)
+            put("exportedAt", System.currentTimeMillis())
+            put("records", JSONArray().apply {
+                all().forEach { item ->
+                    val localExists = item.filePath.isNotBlank() && File(item.filePath).exists()
+                    put(JSONObject().apply {
+                        put("id", item.id); put("patientKey", item.patientKey)
+                        put("patientName", item.patientName); put("ipNumber", item.ipNumber)
+                        put("patientAge", item.patientAge); put("patientSex", item.patientSex)
+                        put("dateTaken", item.dateTaken); put("view", item.view); put("notes", item.notes)
+                        put("filename", item.filename); put("mediaType", item.mediaType); put("savedAt", item.savedAt)
+                        put("localAvailable", localExists)
+                        put("telegramFileId", TelegramUploadRegistry.get(context, item.filename))
+                    })
+                }
+            })
+        }
+        output.bufferedWriter(Charsets.UTF_8).use { it.write(root.toString(2)) }
+    }
+
+    fun importMetadata(input: InputStream): Int {
+        val root = JSONObject(input.bufferedReader(Charsets.UTF_8).use { it.readText() })
+        require(root.optString("format") == "ward-manager-xray-metadata") {
+            "This is not a Ward Manager metadata export."
+        }
+        val array = root.optJSONArray("records") ?: throw IllegalArgumentException("Metadata file has no records.")
+        val merged = all().associateBy { it.id }.toMutableMap()
+        for (i in 0 until array.length()) {
+            val o = array.optJSONObject(i) ?: continue
+            val id = o.optString("id").ifBlank { UUID.randomUUID().toString() }
+            val existing = merged[id]
+            val localPath = existing?.filePath?.takeIf { it.isNotBlank() && File(it).exists() }.orEmpty()
+            val item = LocalXray(
+                id = id, patientKey = o.optString("patientKey"), patientName = o.optString("patientName"),
+                ipNumber = o.optString("ipNumber"), patientAge = o.optString("patientAge"),
+                patientSex = o.optString("patientSex"), dateTaken = o.optString("dateTaken"),
+                view = o.optString("view"), notes = o.optString("notes"),
+                filePath = localPath, filename = o.optString("filename"),
+                mediaType = o.optString("mediaType", "image"), savedAt = o.optLong("savedAt")
+            )
+            merged[id] = item
+            val telegramId = o.optString("telegramFileId")
+            if (telegramId.isNotBlank() && item.filename.isNotBlank()) TelegramUploadRegistry.put(context, item.filename, telegramId)
+        }
+        write(merged.values.toList())
+        return array.length()
+    }
+
+    fun exportCsv(output: OutputStream) {
+        fun cell(value: String): String = "\"" + value.replace("\"", "\"\"") + "\""
+        output.bufferedWriter(Charsets.UTF_8).use { writer ->
+            writer.write("record_id,patient_name,age,sex,ip_number,date,view,notes,media_type,filename,local_available,telegram_uploaded,telegram_file_id,saved_at")
+            writer.newLine()
+            all().forEach { item ->
+                val local = item.filePath.isNotBlank() && File(item.filePath).exists()
+                val telegramId = TelegramUploadRegistry.get(context, item.filename)
+                val values = listOf(item.id,item.patientName,item.patientAge,item.patientSex,item.ipNumber,item.dateTaken,item.view,item.notes,item.mediaType,item.filename,local.toString(),telegramId.isNotBlank().toString(),telegramId,item.savedAt.toString())
+                writer.write(values.joinToString(",") { cell(it) })
+                writer.newLine()
+            }
+        }
     }
 
     fun exportBackup(output: OutputStream, selected: List<LocalXray> = all()) {
@@ -133,11 +209,13 @@ private class LocalXrayStore(private val context: Context) {
             val manifest = JSONArray()
             selected.forEach { item ->
                 val file = File(item.filePath)
-                if (!file.exists()) return@forEach
-                val entryName = "files/${item.id}.${file.extension}"
-                zip.putNextEntry(ZipEntry(entryName))
-                file.inputStream().buffered().use { it.copyTo(zip) }
-                zip.closeEntry()
+                val localAvailable = file.exists()
+                val entryName = if (localAvailable) "files/${item.id}.${file.extension}" else ""
+                if (localAvailable) {
+                    zip.putNextEntry(ZipEntry(entryName))
+                    file.inputStream().buffered().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
                 manifest.put(JSONObject().apply {
                     put("id", item.id); put("patientKey", item.patientKey)
                     put("patientName", item.patientName); put("ipNumber", item.ipNumber)
@@ -146,6 +224,7 @@ private class LocalXrayStore(private val context: Context) {
                     put("dateTaken", item.dateTaken); put("view", item.view)
                     put("notes", item.notes); put("filename", item.filename)
                     put("mediaType", item.mediaType); put("savedAt", item.savedAt)
+                    put("localAvailable", localAvailable)
                     put("archiveEntry", entryName)
                 })
             }
@@ -173,19 +252,19 @@ private class LocalXrayStore(private val context: Context) {
                     for (i in 0 until array.length()) {
                         val o = array.optJSONObject(i) ?: continue
                         val archivedPath = o.optString("archiveEntry")
-                        val restoredFile = entries[archivedPath] ?: continue
+                        val restoredFile = entries[archivedPath]
                         val id = o.optString("id").ifBlank { UUID.randomUUID().toString() }
                         restored += LocalXray(
                             id = id, patientKey = o.optString("patientKey"),
                             patientName = o.optString("patientName"), ipNumber = o.optString("ipNumber"),
                             patientAge = o.optString("patientAge"), patientSex = o.optString("patientSex"),
                             dateTaken = o.optString("dateTaken"), view = o.optString("view"),
-                            notes = o.optString("notes"), filePath = restoredFile.absolutePath,
-                            filename = o.optString("filename", restoredFile.name),
+                            notes = o.optString("notes"), filePath = restoredFile?.absolutePath.orEmpty(),
+                            filename = o.optString("filename", restoredFile?.name.orEmpty()),
                             mediaType = o.optString("mediaType", "image"), savedAt = o.optLong("savedAt")
                         )
                         val telegramId = o.optString("telegramFileId")
-                        if (telegramId.isNotBlank()) TelegramUploadRegistry.put(context, o.optString("filename", restoredFile.name), telegramId)
+                        if (telegramId.isNotBlank()) TelegramUploadRegistry.put(context, o.optString("filename", restoredFile?.name.orEmpty()), telegramId)
                     }
                     write(restored.distinctBy { it.id })
                     return restored.size
