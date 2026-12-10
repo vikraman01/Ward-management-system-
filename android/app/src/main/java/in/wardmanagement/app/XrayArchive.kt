@@ -3,10 +3,6 @@ package com.wardmanagement.app
 import android.content.Context
 import android.net.Uri
 import android.app.Activity
-import android.view.MotionEvent
-import android.view.ScaleGestureDetector
-import android.widget.FrameLayout
-import android.view.ViewGroup
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -541,7 +537,9 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
     }
     var isPlaying by remember(video.id) { mutableStateOf(true) }
     var playbackSpeed by remember(video.id) { mutableFloatStateOf(1f) }
-    var zoomReset by remember(video.id) { mutableIntStateOf(0) }
+    var zoom by remember(video.id) { mutableFloatStateOf(1f) }
+    var offsetX by remember(video.id) { mutableFloatStateOf(0f) }
+    var offsetY by remember(video.id) { mutableFloatStateOf(0f) }
 
     DisposableEffect(video.id, activity) {
         val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -566,74 +564,41 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            key(video.id, zoomReset) {
-                AndroidView(
-                    factory = { ctx ->
-                        FrameLayout(ctx).apply {
-                            clipChildren = false
-                            clipToPadding = false
-                            val playerView = PlayerView(ctx).apply {
-                                this.player = player
-                                useController = true
-                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                            }
-                            addView(playerView, FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            ))
-
-                            var zoom = 1f
-                            var lastX = 0f
-                            var lastY = 0f
-                            val scaleDetector = ScaleGestureDetector(ctx,
-                                object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                                    override fun onScale(detector: ScaleGestureDetector): Boolean {
-                                        zoom = (zoom * detector.scaleFactor).coerceIn(1f, 5f)
-                                        playerView.scaleX = zoom
-                                        playerView.scaleY = zoom
-                                        return true
-                                    }
-                                }
-                            )
-                            setOnTouchListener { view, event ->
-                                val multiTouch = event.pointerCount > 1
-                                val zoomed = zoom > 1f
-                                if (multiTouch || zoomed) {
-                                    scaleDetector.onTouchEvent(event)
-                                    when (event.actionMasked) {
-                                        MotionEvent.ACTION_DOWN -> {
-                                            lastX = event.x
-                                            lastY = event.y
-                                        }
-                                        MotionEvent.ACTION_MOVE -> {
-                                            if (event.pointerCount == 1 && !scaleDetector.isInProgress && zoom > 1f) {
-                                                playerView.translationX += event.x - lastX
-                                                playerView.translationY += event.y - lastY
-                                            }
-                                            lastX = event.x
-                                            lastY = event.y
-                                        }
-                                    }
-                                    if (event.actionMasked == MotionEvent.ACTION_UP && zoom <= 1f) {
-                                        playerView.scaleX = 1f
-                                        playerView.scaleY = 1f
-                                        playerView.translationX = 0f
-                                        playerView.translationY = 0f
-                                    }
-                                    true
-                                } else {
-                                    false
-                                }
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        player = player
+                        useController = true
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(video.id) {
+                        detectTransformGestures { _, pan, zoomChange, _ ->
+                            val nextZoom = (zoom * zoomChange).coerceIn(1f, 5f)
+                            zoom = nextZoom
+                            if (nextZoom <= 1f) {
+                                offsetX = 0f
+                                offsetY = 0f
+                            } else {
+                                offsetX += pan.x
+                                offsetY += pan.y
                             }
                         }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+                    }
+                    .graphicsLayer {
+                        scaleX = zoom
+                        scaleY = zoom
+                        translationX = offsetX
+                        translationY = offsetY
+                    }
+            )
 
             Column(
                 Modifier.align(Alignment.TopStart).fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
                     .background(Color(0x99000000)).padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -648,6 +613,7 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
 
             Row(
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
                     .background(Color(0xCC000000)).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceEvenly
@@ -672,7 +638,7 @@ private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
                         )
                     )
                 }
-                TextButton(onClick = { zoomReset++ }) { Text("Reset zoom", color = Color.White) }
+                TextButton(onClick = { zoom = 1f; offsetX = 0f; offsetY = 0f }) { Text("Reset zoom", color = Color.White) }
             }
         }
     }
