@@ -235,6 +235,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     var error by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<LocalXray?>(null) }
     var confirmDelete by remember { mutableStateOf<LocalXray?>(null) }
+    var confirmDeleteLocal by remember { mutableStateOf<LocalXray?>(null) }
     var exportSelection by remember { mutableStateOf<List<LocalXray>>(emptyList()) }
     var telegramStatus by remember { mutableStateOf(TelegramConfigStore.status(context)) }
     val telegramConfigPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -329,7 +330,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     val saved = withContext(Dispatchers.IO) {
                         store.add(uri, patientKey(patient), patientName(patient), patientIp(patient), patientAge(patient), patientSex(patient), date, "CT video", notes, "video")
                     }
-                    TelegramUploadQueue.enqueue(context, File(saved.filePath))
+                    TelegramUploadQueue.enqueue(context, File(saved.filePath), saved.patientName, saved.patientAge, saved.patientSex, saved.ipNumber, saved.dateTaken, saved.view, saved.notes)
                     records = withContext(Dispatchers.IO) { store.all() }
                     notes = ""
                 } catch (e: Exception) { error = e.message ?: "Could not save CT video" }
@@ -493,8 +494,27 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     }
                     Text("${x.dateTaken} • ${x.filename}", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                     if (x.notes.isNotBlank()) Text(x.notes, modifier = Modifier.padding(top = 5.dp))
+                    val telegramFileId = TelegramUploadRegistry.get(context, x.filename)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = { if (x.mediaType == "video") openVideoExternally(context, x) { error = it } else preview = x }) { Text(if (x.mediaType == "video") "Play video" else "View full image") }
+                        if (telegramFileId.isNotBlank()) {
+                            TextButton(onClick = {
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        val downloaded = withContext(Dispatchers.IO) {
+                                            TelegramRemoteFile.download(context, telegramFileId, x.filename)
+                                        }
+                                        val remoteCopy = x.copy(filePath = downloaded.absolutePath)
+                                        if (x.mediaType == "video") openVideoExternally(context, remoteCopy) { error = it }
+                                        else preview = remoteCopy
+                                    } catch (e: Exception) {
+                                        error = "Could not retrieve Telegram file: ${e.message}"
+                                    } finally { busy = false }
+                                }
+                            }, enabled = !busy) { Text("View Telegram file") }
+                            TextButton(onClick = { confirmDeleteLocal = x }, enabled = !busy) { Text("Delete local copy") }
+                        }
                         TextButton(onClick = { confirmDelete = x }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
                             Icon(Icons.Default.Delete, null); Text("Delete")
                         }
@@ -604,6 +624,22 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             xray = x,
             onDismiss = { preview = null },
             onImageError = { error = "Image preview failed. Try a JPG or PNG copy." }
+        )
+    }
+    confirmDeleteLocal?.let { x ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteLocal = null },
+            title = { Text("Delete local copy?") },
+            text = { Text("A Telegram file ID is saved for this item. This removes only the copy stored on this device. The Telegram channel copy and saved file ID remain. Confirm that the upload is visible before continuing.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.delete(x.id)
+                    records = store.all()
+                    confirmDeleteLocal = null
+                    error = "Local copy deleted. Telegram copy remains available."
+                }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete local copy") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteLocal = null }) { Text("Cancel") } }
         )
     }
     confirmDelete?.let { x ->
