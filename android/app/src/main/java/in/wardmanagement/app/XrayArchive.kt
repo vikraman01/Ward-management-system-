@@ -2,13 +2,11 @@ package com.wardmanagement.app
 
 import android.content.Context
 import android.net.Uri
-import android.app.Activity
-import android.content.pm.ActivityInfo
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -27,18 +25,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import org.videolan.libvlc.LibVLC
-import org.videolan.libvlc.Media
-import org.videolan.libvlc.MediaPlayer
-import org.videolan.libvlc.util.VLCVideoLayout
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -46,6 +36,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import androidx.core.content.FileProvider
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -162,7 +153,6 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<LocalXray?>(null) }
-    var videoPreview by remember { mutableStateOf<LocalXray?>(null) }
     var confirmDelete by remember { mutableStateOf<LocalXray?>(null) }
 
     fun field(p: Map<String, String>, vararg aliases: String): String {
@@ -311,7 +301,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     if (x.mediaType == "video") {
                         Box(
                             Modifier.fillMaxWidth().height(190.dp).background(Color(0xFF102A40), RoundedCornerShape(12.dp))
-                                .clickable { videoPreview = x },
+                                .clickable { openVideoExternally(context, x) { error = it } },
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -334,12 +324,12 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                             Text(x.patientName, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
                             Text("IP: ${x.ipNumber.ifBlank { "Not recorded" }}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
                         }
-                        AssistChip(onClick = { if (x.mediaType == "video") videoPreview = x else preview = x }, label = { Text(if (x.mediaType == "video") "CT video" else x.view) })
+                        AssistChip(onClick = { if (x.mediaType == "video") openVideoExternally(context, x) { error = it } else preview = x }, label = { Text(if (x.mediaType == "video") "CT video" else x.view) })
                     }
                     Text("${x.dateTaken} • ${x.filename}", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                     if (x.notes.isNotBlank()) Text(x.notes, modifier = Modifier.padding(top = 5.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { if (x.mediaType == "video") videoPreview = x else preview = x }) { Text(if (x.mediaType == "video") "Play video" else "View full image") }
+                        TextButton(onClick = { if (x.mediaType == "video") openVideoExternally(context, x) { error = it } else preview = x }) { Text(if (x.mediaType == "video") "Play video" else "View full image") }
                         TextButton(onClick = { confirmDelete = x }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
                             Icon(Icons.Default.Delete, null); Text("Delete")
                         }
@@ -451,9 +441,6 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             onImageError = { error = "Image preview failed. Try a JPG or PNG copy." }
         )
     }
-    videoPreview?.let { video ->
-        VideoPlaybackDialog(video = video, onDismiss = { videoPreview = null })
-    }
     confirmDelete?.let { x ->
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
@@ -527,132 +514,29 @@ private fun ZoomableXrayDialog(
 }
 
 
-@Composable
-private fun VideoPlaybackDialog(video: LocalXray, onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    val activity = remember(context) {
-        var current = context
-        while (current !is Activity && current is android.content.ContextWrapper) current = current.baseContext
-        current as? Activity
-    }
-    var isPlaying by remember(video.id) { mutableStateOf(true) }
-    var playbackSpeed by remember(video.id) { mutableFloatStateOf(1f) }
-    var zoom by remember(video.id) { mutableFloatStateOf(1f) }
-    var playerError by remember(video.id) { mutableStateOf<String?>(null) }
-
-    DisposableEffect(video.id, activity) {
-        val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose { activity?.requestedOrientation = previousOrientation }
-    }
-
-    val libVlc = remember(video.id) {
-        LibVLC(context, arrayListOf("--no-drop-late-frames", "--no-skip-frames", "--avcodec-hw=any"))
-    }
-    val mediaPlayer = remember(video.id) { MediaPlayer(libVlc) }
-
-    DisposableEffect(mediaPlayer, libVlc) {
-        onDispose {
-            try {
-                mediaPlayer.stop()
-                mediaPlayer.detachViews()
-                mediaPlayer.release()
-            } catch (_: Exception) { }
-            libVlc.release()
+private fun openVideoExternally(context: Context, video: LocalXray, onError: (String) -> Unit) {
+    try {
+        val file = File(video.filePath)
+        if (!file.exists() || file.length() == 0L) {
+            onError("The saved CT video file is missing or empty.")
+            return
         }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            AndroidView(
-                factory = { ctx ->
-                    VLCVideoLayout(ctx).apply {
-                        try {
-                            mediaPlayer.attachViews(this, null, false, false)
-                            val media = Media(libVlc, Uri.fromFile(File(video.filePath)))
-                            mediaPlayer.media = media
-                            media.release()
-                            mediaPlayer.setRate(1f)
-                            mediaPlayer.play()
-                        } catch (e: Exception) {
-                            playerError = e.message ?: "VLC could not open this video"
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // Compose receives gestures above the native VLC surface.
-            Box(
-                Modifier.fillMaxSize().pointerInput(video.id) {
-                    detectTransformGestures { _, _, zoomChange, _ ->
-                        val nextZoom = (zoom * zoomChange).coerceIn(1f, 5f)
-                        zoom = nextZoom
-                        try {
-                            mediaPlayer.setScale(if (nextZoom <= 1.01f) 0f else nextZoom)
-                        } catch (_: Exception) { }
-                    }
-                }
-            )
-
-            Column(
-                Modifier.align(Alignment.TopStart).fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .background(Color(0x99000000)).padding(horizontal = 14.dp, vertical = 8.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(video.patientName, color = Color.White, fontWeight = FontWeight.Bold)
-                        Text("${video.dateTaken} • CT video • IP: ${video.ipNumber}", color = Color.White, style = MaterialTheme.typography.labelSmall)
-                    }
-                    TextButton(onClick = onDismiss) { Text("Close", color = Color.White) }
-                }
-                Text("Pinch with two fingers to zoom • VLC video engine", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
-            }
-
-            Row(
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .background(Color(0xCC000000)).padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                TextButton(onClick = {
-                    if (isPlaying) mediaPlayer.pause() else mediaPlayer.play()
-                    isPlaying = !isPlaying
-                }) { Text(if (isPlaying) "Pause" else "Play", color = Color.White) }
-                Text("Speed", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                listOf(1f, 1.5f, 2f).forEach { speed ->
-                    FilterChip(
-                        selected = playbackSpeed == speed,
-                        onClick = {
-                            playbackSpeed = speed
-                            try { mediaPlayer.setRate(speed) } catch (_: Exception) { }
-                        },
-                        label = { Text(if (speed == 1f) "1×" else "${speed}×") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Color(0xFFB8D9E8),
-                            selectedLabelColor = Color(0xFF102A40),
-                            labelColor = Color.White
-                        )
-                    )
-                }
-                TextButton(onClick = {
-                    zoom = 1f
-                    try { mediaPlayer.setScale(0f) } catch (_: Exception) { }
-                }) { Text("Reset zoom", color = Color.White) }
-            }
-
-            playerError?.let { message ->
-                Text(
-                    "VLC playback error: $message",
-                    color = Color.White,
-                    modifier = Modifier.align(Alignment.Center).background(Color(0xCC8B0000)).padding(16.dp)
-                )
-            }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val mimeType = when (file.extension.lowercase(Locale.ROOT)) {
+            "mp4", "m4v" -> "video/mp4"
+            "3gp", "3gpp" -> "video/3gpp"
+            "mov" -> "video/quicktime"
+            "webm" -> "video/webm"
+            "mkv" -> "video/x-matroska"
+            "avi" -> "video/x-msvideo"
+            else -> "video/*"
         }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Play CT video with"))
+    } catch (e: Exception) {
+        onError("Could not open an external video player. Install VLC or another video player and try again. ${e.message.orEmpty()}")
     }
 }
