@@ -56,6 +56,8 @@ private data class LocalXray(
     val patientKey: String,
     val patientName: String,
     val ipNumber: String,
+    val patientAge: String,
+    val patientSex: String,
     val dateTaken: String,
     val view: String,
     val notes: String,
@@ -80,6 +82,8 @@ private class LocalXrayStore(private val context: Context) {
                     patientKey = o.optString("patientKey"),
                     patientName = o.optString("patientName"),
                     ipNumber = o.optString("ipNumber"),
+                    patientAge = o.optString("patientAge"),
+                    patientSex = o.optString("patientSex"),
                     dateTaken = o.optString("dateTaken"),
                     view = o.optString("view"),
                     notes = o.optString("notes"),
@@ -92,7 +96,7 @@ private class LocalXrayStore(private val context: Context) {
         } catch (_: Exception) { emptyList() }
     }
 
-    fun add(uri: Uri, patientKey: String, patientName: String, ip: String, date: String, view: String, notes: String, mediaType: String = "image"): LocalXray {
+    fun add(uri: Uri, patientKey: String, patientName: String, ip: String, age: String, sex: String, date: String, view: String, notes: String, mediaType: String = "image"): LocalXray {
         val id = UUID.randomUUID().toString()
         val mime = context.contentResolver.getType(uri) ?: if (mediaType == "video") "video/mp4" else "image/jpeg"
         val ext = when {
@@ -112,7 +116,7 @@ private class LocalXrayStore(private val context: Context) {
             }
         }
         require(file.exists() && file.length() > 0L) { "The selected image could not be copied to app storage" }
-        val item = LocalXray(id, patientKey, patientName, ip, date, view, notes, file.absolutePath, file.name, mediaType, System.currentTimeMillis())
+        val item = LocalXray(id, patientKey, patientName, ip, age, sex, date, view, notes, file.absolutePath, file.name, mediaType, System.currentTimeMillis())
         write(all().plus(item))
         return item
     }
@@ -137,6 +141,8 @@ private class LocalXrayStore(private val context: Context) {
                 manifest.put(JSONObject().apply {
                     put("id", item.id); put("patientKey", item.patientKey)
                     put("patientName", item.patientName); put("ipNumber", item.ipNumber)
+                    put("patientAge", item.patientAge); put("patientSex", item.patientSex)
+                    put("telegramFileId", TelegramUploadRegistry.get(context, item.filename))
                     put("dateTaken", item.dateTaken); put("view", item.view)
                     put("notes", item.notes); put("filename", item.filename)
                     put("mediaType", item.mediaType); put("savedAt", item.savedAt)
@@ -172,11 +178,14 @@ private class LocalXrayStore(private val context: Context) {
                         restored += LocalXray(
                             id = id, patientKey = o.optString("patientKey"),
                             patientName = o.optString("patientName"), ipNumber = o.optString("ipNumber"),
+                            patientAge = o.optString("patientAge"), patientSex = o.optString("patientSex"),
                             dateTaken = o.optString("dateTaken"), view = o.optString("view"),
                             notes = o.optString("notes"), filePath = restoredFile.absolutePath,
                             filename = o.optString("filename", restoredFile.name),
                             mediaType = o.optString("mediaType", "image"), savedAt = o.optLong("savedAt")
                         )
+                        val telegramId = o.optString("telegramFileId")
+                        if (telegramId.isNotBlank()) TelegramUploadRegistry.put(context, o.optString("filename", restoredFile.name), telegramId)
                     }
                     write(restored.distinctBy { it.id })
                     return restored.size
@@ -192,7 +201,7 @@ private class LocalXrayStore(private val context: Context) {
         items.forEach { x ->
             array.put(JSONObject().apply {
                 put("id", x.id); put("patientKey", x.patientKey); put("patientName", x.patientName)
-                put("ipNumber", x.ipNumber); put("dateTaken", x.dateTaken); put("view", x.view)
+                put("ipNumber", x.ipNumber); put("patientAge", x.patientAge); put("patientSex", x.patientSex); put("dateTaken", x.dateTaken); put("view", x.view)
                 put("notes", x.notes); put("filePath", x.filePath); put("filename", x.filename)
                 put("mediaType", x.mediaType); put("savedAt", x.savedAt)
             })
@@ -286,6 +295,8 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     }
     fun patientName(p: Map<String, String>) = field(p, "Patient", "Patient Name", "Name", "Name of Patient", "Patient_Name").ifBlank { "Unnamed patient" }
     fun patientIp(p: Map<String, String>) = field(p, "IP_No", "IP No", "IP Number", "IP", "Inpatient Number")
+    fun patientAge(p: Map<String, String>) = field(p, "Age", "Patient Age", "Age (Years)")
+    fun patientSex(p: Map<String, String>) = field(p, "Sex", "Gender")
     fun patientKey(p: Map<String, String>) = patientIp(p).ifBlank { patientName(p) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -296,9 +307,9 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             scope.launch {
                 try {
                     val saved = withContext(Dispatchers.IO) {
-                        store.add(uri, patientKey(patient), patientName(patient), patientIp(patient), date, view, notes)
+                        store.add(uri, patientKey(patient), patientName(patient), patientIp(patient), patientAge(patient), patientSex(patient), date, view, notes)
                     }
-                    TelegramUploadQueue.enqueue(context, File(saved.filePath))
+                    TelegramUploadQueue.enqueue(context, File(saved.filePath), saved.patientName, saved.patientAge, saved.patientSex, saved.ipNumber, saved.dateTaken, saved.view, saved.notes)
                     records = withContext(Dispatchers.IO) { store.all() }
                     notes = ""
                     preview = saved
@@ -316,7 +327,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             scope.launch {
                 try {
                     val saved = withContext(Dispatchers.IO) {
-                        store.add(uri, patientKey(patient), patientName(patient), patientIp(patient), date, "CT video", notes, "video")
+                        store.add(uri, patientKey(patient), patientName(patient), patientIp(patient), patientAge(patient), patientSex(patient), date, "CT video", notes, "video")
                     }
                     TelegramUploadQueue.enqueue(context, File(saved.filePath))
                     records = withContext(Dispatchers.IO) { store.all() }
