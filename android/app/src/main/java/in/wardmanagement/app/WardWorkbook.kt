@@ -1,0 +1,288 @@
+package com.wardmanagement.app
+
+import android.content.Context
+import android.net.Uri
+import android.util.Xml
+import org.json.JSONArray
+import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+typealias WardSheets = Map<String, List<Map<String, String>>>
+
+class WardLocalStore(context: Context) {
+    private val file = java.io.File(context.filesDir, "ward_data.json")
+
+    fun load(): WardSheets {
+        if (!file.exists()) return emptyMap()
+        return try {
+            val root = JSONObject(file.readText())
+            buildMap {
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val name = keys.next()
+                    val array = root.optJSONArray(name) ?: JSONArray()
+                    put(name, (0 until array.length()).mapNotNull { index ->
+                        val row = array.optJSONObject(index) ?: return@mapNotNull null
+                        buildMap {
+                            val columns = row.keys()
+                            while (columns.hasNext()) {
+                                val key = columns.next()
+                                put(key, row.optString(key, ""))
+                            }
+                        }
+                    })
+                }
+            }
+        } catch (_: Exception) { emptyMap() }
+    }
+
+    fun save(sheets: WardSheets) {
+        val root = JSONObject()
+        sheets.forEach { (name, rows) ->
+            val array = JSONArray()
+            rows.forEach { row ->
+                val item = JSONObject()
+                row.forEach { (key, value) -> item.put(key, value) }
+                array.put(item)
+            }
+            root.put(name, array)
+        }
+        val temp = java.io.File(file.parentFile, "ward_data.tmp")
+        temp.writeText(root.toString())
+        if (file.exists() && !file.delete()) error("Could not replace local ward database")
+        if (!temp.renameTo(file)) error("Could not save local ward database")
+    }
+}
+
+/**
+ * Lightweight XLSX reader/writer using Android's ZIP and XML APIs.
+ * Imports cell values (including shared and inline strings) and exports
+ * plain values as inline strings. Formatting, formulas and charts are not preserved.
+ */
+object WardXlsx {
+    fun read(input: InputStream): WardSheets {
+        val entries = mutableMapOf<String, ByteArray>()
+        ZipInputStream(input).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (!entry.isDirectory) entries[entry.name] = zip.readBytes()
+                zip.closeEntry()
+            }
+        }
+        val workbook = entries["xl/workbook.xml"] ?: error("This file is not a valid XLSX workbook")
+        val rels = entries["xl/_rels/workbook.xml.rels"] ?: error("Workbook relationships are missing")
+        val relationships = parseRelationships(rels)
+        val shared = entries["xl/sharedStrings.xml"]?.let(::parseSharedStrings) ?: emptyList()
+        val result = linkedMapOf<String, List<Map<String, String>>>()
+        parseSheets(workbook).forEach { (name, relationshipId) ->
+            val target = relationships[relationshipId] ?: return@forEach
+            val path = normalizeSheetPath(target)
+            val xml = entries[path] ?: return@forEach
+            result[name] = parseWorksheet(xml, shared)
+        }
+        require(result.isNotEmpty()) { "No readable worksheets were found in this Excel file" }
+        return result
+    }
+
+    fun write(output: OutputStream, sheets: WardSheets) {
+        require(sheets.isNotEmpty()) { "There is no ward data to export" }
+        val names = sheets.keys.toList()
+        ZipOutputStream(output).use { zip ->
+            put(zip, "[Content_Types].xml", contentTypes(names.size))
+            put(zip, "_rels/.rels", rootRelationships())
+            put(zip, "xl/workbook.xml", workbookXml(names))
+            put(zip, "xl/_rels/workbook.xml.rels", workbookRelationships(names.size))
+            names.forEachIndexed { index, name ->
+                put(zip, "xl/worksheets/sheet${index + 1}.xml", worksheetXml(sheets[name].orEmpty()))
+            }
+        }
+    }
+
+    private fun parser(bytes: ByteArray): XmlPullParser = Xml.newPullParser().apply {
+        setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+        setInput(bytes.inputStream(), "UTF-8")
+    }
+
+    private fun parseRelationships(bytes: ByteArray): Map<String, String> {
+        val p = parser(bytes)
+        val result = mutableMapOf<String, String>()
+        var event = p.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG && p.name.substringAfter(':') == "Relationship") {
+                val id = p.getAttributeValue(null, "Id")
+                val target = p.getAttributeValue(null, "Target")
+                if (id != null && target != null) result[id] = target
+            }
+            event = p.next()
+        }
+        return result
+    }
+
+    private fun parseSheets(bytes: ByteArray): List<Pair<String, String>> {
+        val p = parser(bytes)
+        val result = mutableListOf<Pair<String, String>>()
+        var event = p.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG && p.name.substringAfter(':') == "sheet") {
+                val name = p.getAttributeValue(null, "name")
+                val id = (0 until p.attributeCount).firstNotNullOfOrNull { i ->
+                    if (p.getAttributeName(i).substringAfter(':') == "id") p.getAttributeValue(i) else null
+                }
+                if (!name.isNullOrBlank() && id != null) result += name to id
+            }
+            event = p.next()
+        }
+        return result
+    }
+
+    private fun parseSharedStrings(bytes: ByteArray): List<String> {
+        val p = parser(bytes)
+        val result = mutableListOf<String>()
+        var inItem = false
+        val current = StringBuilder()
+        var event = p.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> when (p.name.substringAfter(':')) {
+                    "si" -> { inItem = true; current.setLength(0) }
+                    "t" -> if (inItem) current.append(p.nextText())
+                }
+                XmlPullParser.END_TAG -> if (p.name.substringAfter(':') == "si") {
+                    result += current.toString()
+                    inItem = false
+                }
+            }
+            event = p.next()
+        }
+        return result
+    }
+
+    private fun parseWorksheet(bytes: ByteArray, shared: List<String>): List<Map<String, String>> {
+        val p = parser(bytes)
+        val matrix = mutableListOf<MutableMap<Int, String>>()
+        var row: MutableMap<Int, String>? = null
+        var cellIndex = 0
+        var cellType = ""
+        var value = ""
+        var inValue = false
+        var inlineValue = StringBuilder()
+        var event = p.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> when (p.name.substringAfter(':')) {
+                    "row" -> { row = mutableMapOf(); matrix += row!! }
+                    "c" -> {
+                        val ref = p.getAttributeValue(null, "r") ?: ""
+                        cellIndex = columnIndex(ref)
+                        cellType = p.getAttributeValue(null, "t") ?: ""
+                        value = ""
+                        inlineValue = StringBuilder()
+                    }
+                    "v" -> inValue = true
+                    "t" -> if (cellType == "inlineStr") inlineValue.append(p.nextText())
+                }
+                XmlPullParser.TEXT -> if (inValue) value += p.text
+                XmlPullParser.END_TAG -> when (p.name.substringAfter(':')) {
+                    "v" -> inValue = false
+                    "c" -> {
+                        val resolved = when (cellType) {
+                            "s" -> shared.getOrNull(value.toIntOrNull() ?: -1).orEmpty()
+                            "inlineStr" -> inlineValue.toString()
+                            else -> value
+                        }
+                        row?.set(cellIndex, resolved)
+                    }
+                    "row" -> row = null
+                }
+            }
+            event = p.next()
+        }
+        if (matrix.isEmpty()) return emptyList()
+        val firstRow = matrix.first()
+        val lastColumn = firstRow.keys.maxOrNull() ?: return emptyList()
+        val headers = (0..lastColumn).map { firstRow[it].orEmpty().trim() }
+        if (headers.all { it.isBlank() }) return emptyList()
+        return matrix.drop(1).mapNotNull { cells ->
+            val item = linkedMapOf<String, String>()
+            headers.forEachIndexed { index, header ->
+                if (header.isNotBlank()) item[header] = cells[index].orEmpty()
+            }
+            if (item.values.all { it.isBlank() }) null else item
+        }
+    }
+
+    private fun columnIndex(reference: String): Int {
+        val letters = reference.takeWhile { it.isLetter() }.uppercase()
+        var value = 0
+        letters.forEach { value = value * 26 + (it - 'A' + 1) }
+        return (value - 1).coerceAtLeast(0)
+    }
+
+    private fun normalizeSheetPath(target: String): String {
+        val clean = target.removePrefix("/")
+        return if (clean.startsWith("xl/")) clean else "xl/" + clean.removePrefix("./")
+    }
+
+    private fun xmlEscape(value: String): String = value
+        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("\"", "&quot;").replace("'", "&apos;")
+
+    private fun cellReference(column: Int, row: Int): String {
+        var n = column + 1
+        var letters = ""
+        while (n > 0) {
+            val rem = (n - 1) % 26
+            letters = ('A' + rem) + letters
+            n = (n - 1) / 26
+        }
+        return letters + row
+    }
+
+    private fun worksheetXml(rows: List<Map<String, String>>): String {
+        val headers = rows.flatMap { it.keys }.distinct()
+        val allRows = if (headers.isEmpty()) emptyList() else listOf(headers.associateWith { it }) + rows
+        val body = allRows.mapIndexed { rowIndex, row ->
+            val values = if (rowIndex == 0) headers.map { it to it } else headers.map { it to row[it].orEmpty() }
+            val cells = values.mapIndexed { col, pair ->
+                val ref = cellReference(col, rowIndex + 1)
+                "<c r=\"$ref\" t=\"inlineStr\"><is><t xml:space=\"preserve\">${xmlEscape(pair.second)}</t></is></c>"
+            }.joinToString("")
+            "<row r=\"${rowIndex + 1}\">$cells</row>"
+        }.joinToString("")
+        return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>$body</sheetData></worksheet>"""
+    }
+
+    private fun workbookXml(names: List<String>): String {
+        val sheets = names.mapIndexed { index, name ->
+            "<sheet name=\"${xmlEscape(name.take(31))}\" sheetId=\"${index + 1}\" r:id=\"rId${index + 1}\"/>"
+        }.joinToString("")
+        return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>$sheets</sheets></workbook>"""
+    }
+
+    private fun workbookRelationships(count: Int): String {
+        val items = (1..count).joinToString("") { i ->
+            "<Relationship Id=\"rId$i\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet$i.xml\"/>"
+        }
+        return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">$items</Relationships>"""
+    }
+
+    private fun rootRelationships() = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"""
+
+    private fun contentTypes(count: Int): String {
+        val sheets = (1..count).joinToString("") { i ->
+            """<Override PartName="/xl/worksheets/sheet$i.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"""
+        }
+        return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>$sheets</Types>"""
+    }
+
+    private fun put(zip: ZipOutputStream, path: String, content: String) {
+        zip.putNextEntry(ZipEntry(path))
+        zip.write(content.toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+    }
+}
