@@ -139,6 +139,25 @@ private class LocalXrayStore(private val context: Context) {
         write(remaining)
     }
 
+    fun cleanupUploadedLocalCopies(): Pair<Int, Long> {
+        var deletedCount = 0
+        var freedBytes = 0L
+        val updated = all().map { item ->
+            val file = item.filePath.takeIf { it.isNotBlank() }?.let(::File)
+            val telegramId = TelegramUploadRegistry.get(context, item.filename)
+            if (file != null && file.exists() && telegramId.isNotBlank()) {
+                val size = file.length()
+                if (file.delete()) {
+                    deletedCount++
+                    freedBytes += size
+                    item.copy(filePath = "")
+                } else item
+            } else item
+        }
+        write(updated)
+        return deletedCount to freedBytes
+    }
+
     fun exportMetadata(output: OutputStream) {
         val root = JSONObject().apply {
             put("format", "ward-manager-xray-metadata")
@@ -316,6 +335,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     var preview by remember { mutableStateOf<LocalXray?>(null) }
     var confirmDelete by remember { mutableStateOf<LocalXray?>(null) }
     var confirmDeleteLocal by remember { mutableStateOf<LocalXray?>(null) }
+    var confirmBulkCleanup by remember { mutableStateOf(false) }
     var exportSelection by remember { mutableStateOf<List<LocalXray>>(emptyList()) }
     var telegramStatus by remember { mutableStateOf(TelegramConfigStore.status(context)) }
     val telegramConfigPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -466,6 +486,16 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     }
 
     val patientOptions = patientRows.distinctBy { patientKey(it) }.sortedBy { patientName(it) }
+    val localRecords = records.filter { it.filePath.isNotBlank() && File(it.filePath).exists() }
+    val telegramBackedRecords = records.filter { TelegramUploadRegistry.get(context, it.filename).isNotBlank() }
+    val pendingBackupRecords = localRecords.filter { TelegramUploadRegistry.get(context, it.filename).isBlank() }
+    val localStorageBytes = localRecords.sumOf { File(it.filePath).length() }
+    val cxrCount = records.count { it.mediaType != "video" }
+    val ctCount = records.count { it.mediaType == "video" }
+    val cleanupCount = localRecords.count { TelegramUploadRegistry.get(context, it.filename).isNotBlank() }
+    val cleanupBytes = localRecords.filter { TelegramUploadRegistry.get(context, it.filename).isNotBlank() }
+        .sumOf { File(it.filePath).length() }
+
     val filtered = records.filter { record ->
         (archivePatientKey == null || record.patientKey == archivePatientKey) &&
             (query.isBlank() || "${record.patientName} ${record.ipNumber}".contains(query, true))
@@ -480,6 +510,50 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             Column {
                 Text("X-ray archive", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
                 Text("Serial chest X-rays linked to each patient", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFF4F8FB)), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Cloud, contentDescription = null, tint = Color(0xFF246B8E))
+                        Spacer(Modifier.width(8.dp))
+                        Text("CXR storage management", fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column {
+                            Text(formatStorageSize(localStorageBytes), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("Used on this device", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("${records.size}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("Total archive records", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                        }
+                    }
+                    Divider()
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("CXR images", color = Color.Gray)
+                        Text("$cxrCount", fontWeight = FontWeight.SemiBold)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("CT videos", color = Color.Gray)
+                        Text("$ctCount", fontWeight = FontWeight.SemiBold)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Telegram upload recorded", color = Color.Gray)
+                        Text("${telegramBackedRecords.size}", fontWeight = FontWeight.SemiBold, color = Color(0xFF087E8B))
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Awaiting Telegram backup", color = Color.Gray)
+                        Text("${pendingBackupRecords.size}", fontWeight = FontWeight.SemiBold, color = if (pendingBackupRecords.isEmpty()) Color(0xFF087E8B) else Color(0xFFB45309))
+                    }
+                    OutlinedButton(
+                        onClick = { confirmBulkCleanup = true },
+                        enabled = !busy && cleanupCount > 0,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Free ${formatStorageSize(cleanupBytes)} from uploaded files ($cleanupCount)") }
+                    Text("Bulk cleanup only removes local media for records with a saved Telegram file ID. Patient metadata and archive entries are retained. Files awaiting backup are never included.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
         item {
@@ -783,6 +857,29 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
             onImageError = { error = "Image preview failed. Try a JPG or PNG copy." }
         )
     }
+    if (confirmBulkCleanup) {
+        AlertDialog(
+            onDismissRequest = { confirmBulkCleanup = false },
+            title = { Text("Free device storage?") },
+            text = { Text("This will delete $cleanupCount local image/video file(s), freeing approximately ${formatStorageSize(cleanupBytes)}. Only files with a saved Telegram file ID are included. Archive metadata and Telegram references will remain. Confirm that the files are visible in your Telegram channel before proceeding.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmBulkCleanup = false
+                    busy = true
+                    scope.launch {
+                        try {
+                            val result = withContext(Dispatchers.IO) { store.cleanupUploadedLocalCopies() }
+                            records = withContext(Dispatchers.IO) { store.all() }
+                            error = "Storage cleanup complete: ${result.first} file(s) removed; ${formatStorageSize(result.second)} freed."
+                        } catch (e: Exception) {
+                            error = e.message ?: "Storage cleanup failed"
+                        } finally { busy = false }
+                    }
+                }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete uploaded local copies") }
+            },
+            dismissButton = { TextButton(onClick = { confirmBulkCleanup = false }) { Text("Cancel") } }
+        )
+    }
     confirmDeleteLocal?.let { x ->
         AlertDialog(
             onDismissRequest = { confirmDeleteLocal = null },
@@ -810,6 +907,15 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     }
 }
 
+
+private fun formatStorageSize(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.getDefault(), "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.getDefault(), "%.1f MB", mb)
+    return String.format(Locale.getDefault(), "%.2f GB", mb / 1024.0)
+}
 
 @Composable
 private fun ZoomableXrayDialog(
