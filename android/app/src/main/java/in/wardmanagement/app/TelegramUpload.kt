@@ -180,12 +180,12 @@ class TelegramUploadWorker(
             val (token, channel, protect) = credentials
             val caption = buildString {
                 append("Patient: ").append(inputData.getString("patient_name").orEmpty())
-                append("\\nAge: ").append(inputData.getString("patient_age").orEmpty().ifBlank { "Not recorded" })
-                append("\\nSex: ").append(inputData.getString("patient_sex").orEmpty().ifBlank { "Not recorded" })
-                append("\\nIP No: ").append(inputData.getString("patient_ip").orEmpty().ifBlank { "Not recorded" })
-                append("\\nDate: ").append(inputData.getString("study_date").orEmpty())
-                append("\\nStudy: ").append(inputData.getString("view").orEmpty())
-                inputData.getString("notes")?.takeIf { it.isNotBlank() }?.let { append("\\nNotes: ").append(it) }
+                append("\nAge: ").append(inputData.getString("patient_age").orEmpty().ifBlank { "Not recorded" })
+                append("\nSex: ").append(inputData.getString("patient_sex").orEmpty().ifBlank { "Not recorded" })
+                append("\nIP No: ").append(inputData.getString("patient_ip").orEmpty().ifBlank { "Not recorded" })
+                append("\nDate: ").append(inputData.getString("study_date").orEmpty())
+                append("\nStudy: ").append(inputData.getString("view").orEmpty())
+                inputData.getString("notes")?.takeIf { it.isNotBlank() }?.let { append("\nNotes: ").append(it) }
             }
             val telegramFileId = upload(file, token, channel, protect, caption)
             TelegramUploadRegistry.put(applicationContext, file.name, telegramFileId)
