@@ -45,6 +45,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 private data class LocalXray(
     val id: String,
@@ -119,6 +124,69 @@ private class LocalXrayStore(private val context: Context) {
         write(remaining)
     }
 
+    fun exportBackup(output: OutputStream) {
+        ZipOutputStream(output.buffered()).use { zip ->
+            val manifest = JSONArray()
+            all().forEach { item ->
+                val file = File(item.filePath)
+                if (!file.exists()) return@forEach
+                val entryName = "files/${item.id}.${file.extension}"
+                zip.putNextEntry(ZipEntry(entryName))
+                file.inputStream().buffered().use { it.copyTo(zip) }
+                zip.closeEntry()
+                manifest.put(JSONObject().apply {
+                    put("id", item.id); put("patientKey", item.patientKey)
+                    put("patientName", item.patientName); put("ipNumber", item.ipNumber)
+                    put("dateTaken", item.dateTaken); put("view", item.view)
+                    put("notes", item.notes); put("filename", item.filename)
+                    put("mediaType", item.mediaType); put("savedAt", item.savedAt)
+                    put("archiveEntry", entryName)
+                })
+            }
+            zip.putNextEntry(ZipEntry("manifest.json"))
+            zip.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+    }
+
+    fun restoreBackup(input: InputStream): Int {
+        val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
+        val entries = mutableMapOf<String, File>()
+        ZipInputStream(input.buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (!entry.isDirectory && entry.name.startsWith("files/") &&
+                    !entry.name.contains("..") && entry.name.substringAfterLast('/').isNotBlank()) {
+                    val destination = File(folder, "restore_${UUID.randomUUID()}_${entry.name.substringAfterLast('/')}")
+                    destination.outputStream().buffered().use { zip.copyTo(it) }
+                    entries[entry.name] = destination
+                } else if (!entry.isDirectory && entry.name == "manifest.json") {
+                    val manifestText = zip.readBytes().toString(Charsets.UTF_8)
+                    val array = JSONArray(manifestText)
+                    val restored = all().toMutableList()
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        val archivedPath = o.optString("archiveEntry")
+                        val restoredFile = entries[archivedPath] ?: continue
+                        val id = o.optString("id").ifBlank { UUID.randomUUID().toString() }
+                        restored += LocalXray(
+                            id = id, patientKey = o.optString("patientKey"),
+                            patientName = o.optString("patientName"), ipNumber = o.optString("ipNumber"),
+                            dateTaken = o.optString("dateTaken"), view = o.optString("view"),
+                            notes = o.optString("notes"), filePath = restoredFile.absolutePath,
+                            filename = o.optString("filename", restoredFile.name),
+                            mediaType = o.optString("mediaType", "image"), savedAt = o.optLong("savedAt")
+                        )
+                    }
+                    write(restored.distinctBy { it.id })
+                    return restored.size
+                }
+                zip.closeEntry()
+            }
+        }
+        throw IllegalArgumentException("This ZIP is not a valid Ward Manager archive backup.")
+    }
+
     private fun write(items: List<LocalXray>) {
         val array = JSONArray()
         items.forEach { x ->
@@ -158,6 +226,37 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     var error by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<LocalXray?>(null) }
     var confirmDelete by remember { mutableStateOf<LocalXray?>(null) }
+    val backupExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { store.exportBackup(it) }
+                            ?: error("Unable to create backup file")
+                    }
+                    error = "Backup exported successfully."
+                } catch (e: Exception) { error = e.message ?: "Backup export failed" }
+                busy = false
+            }
+        }
+    }
+    val backupImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    val count = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { store.restoreBackup(it) }
+                            ?: error("Unable to read selected backup")
+                    }
+                    records = withContext(Dispatchers.IO) { store.all() }
+                    error = "Backup restored. Archive now contains ${records.size} item(s)."
+                } catch (e: Exception) { error = e.message ?: "Backup restore failed" }
+                busy = false
+            }
+        }
+    }
 
     fun field(p: Map<String, String>, vararg aliases: String): String {
         val wanted = aliases.map { it.lowercase().replace(Regex("[^a-z0-9]"), "") }.toSet()
@@ -268,7 +367,19 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                         Spacer(Modifier.width(8.dp))
                         Text("Choose CT video")
                     }
-                    Text("Images are stored in this phone's private app storage. Export/backup the archive separately before uninstalling or clearing app data.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { backupExporter.launch("WardManager_Xray_CT_Backup.zip") },
+                            enabled = !busy && records.isNotEmpty(),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Export backup") }
+                        OutlinedButton(
+                            onClick = { backupImporter.launch(arrayOf("application/zip", "application/octet-stream")) },
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Restore backup") }
+                    }
+                    Text("Backup includes X-ray images, CT videos and patient links. Keep the ZIP secure because it may contain identifiable patient information.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                     if (patientOptions.isEmpty()) Text("No patient records were detected in the imported workbook. Import the worksheet containing patient names and IP numbers.", color = Color(0xFFB45309), style = MaterialTheme.typography.bodySmall)
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
