@@ -5,10 +5,12 @@ on:
     branches: [ android-app ]
     paths:
       - "android/**"
+      - "telegram-uploader/**"
       - ".github/workflows/android.yml"
   pull_request:
     paths:
       - "android/**"
+      - "telegram-uploader/**"
       - ".github/workflows/android.yml"
   workflow_dispatch:
 
@@ -43,8 +45,10 @@ jobs:
             "build-tools;36.0.0" \
             "platform-tools"
 
-      - name: Validate embedded Python bridge syntax
-        run: python -m py_compile android/app/src/main/python/telethon_bridge.py
+      - name: Validate embedded and backend Python syntax
+        run: |
+          python -m py_compile android/app/src/main/python/telethon_bridge.py
+          python -m py_compile telegram-uploader/main.py
 
       # Same builder toolchain used by the FlipDuplex Android workflow.
       - uses: gradle/actions/setup-gradle@v4
