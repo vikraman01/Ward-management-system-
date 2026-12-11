@@ -49,7 +49,7 @@ private fun WardApp() {
     var tab by remember { mutableStateOf(Tab.HOME) }
     var config by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf(if (sheets.isEmpty()) "Import your ward Excel workbook to get started." else "Local workbook loaded • Offline mode") }
+    var message by remember { mutableStateOf(if (sheets.isEmpty()) "Import your ward Excel workbook to get started." else "Local workbook loaded • Offline mode") }\n    var telegramStatus by remember { mutableStateOf(TelegramConfigStore.status(context)) }
     val scope = rememberCoroutineScope()
     val namedPatients = sheets["Ward_Census_Master"] ?: sheets["Patient_Register"]
     val detectedPatients = sheets.entries
@@ -89,6 +89,25 @@ private fun WardApp() {
                     message = "Imported ${imported.size} worksheet(s) • Saved locally"
                 } catch (e: Exception) {
                     message = "Import failed: ${e.message ?: "Invalid workbook"}"
+                } finally { busy = false }
+            }
+        }
+    }
+
+    val telegramConfigLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                            TelegramConfigStore.importConfig(context, it.readText())
+                        } ?: error("Unable to read Telegram JSON configuration")
+                    }
+                    telegramStatus = TelegramConfigStore.status(context)
+                    message = "Telegram session imported and encrypted on this device."
+                } catch (e: Exception) {
+                    message = "Telegram configuration import failed: ${e.message ?: "Invalid JSON"}"
                 } finally { busy = false }
             }
         }
@@ -160,18 +179,50 @@ private fun WardApp() {
     if (config) {
         AlertDialog(
             onDismissRequest = { config = false },
-            title = { Text("Excel & local data") },
+            title = { Text("Settings & local data") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Import an existing .xlsx workbook or export a backup of the data stored on this phone.")
-                    Text("Worksheets and column headers are retained. The app keeps its own offline copy.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                    Text("Excel workbook")
+                    Text("Import an existing .xlsx workbook or export a backup of the data stored on this phone.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(onClick = { config = false; importLauncher.launch(arrayOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel")) }, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
                         Icon(Icons.Default.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("Import Excel workbook")
                     }
                     OutlinedButton(onClick = { config = false; if (sheets.isNotEmpty()) exportLauncher.launch("Ward_Manager_Backup.xlsx") }, modifier = Modifier.fillMaxWidth(), enabled = !busy && sheets.isNotEmpty()) {
                         Icon(Icons.Default.FileDownload, null); Spacer(Modifier.width(8.dp)); Text("Export Excel workbook")
                     }
-                    Text("Single-device mode • No Google Sheets, Apps Script or cloud sync.", color = Teal, style = MaterialTheme.typography.labelSmall)
+                    HorizontalDivider()
+                    Text("Telegram media backup", fontWeight = FontWeight.SemiBold)
+                    Text("Status: $telegramStatus", color = Teal, style = MaterialTheme.typography.bodySmall)
+                    Text("Import a Telethon StringSession JSON file. The API hash and session are encrypted with Android Keystore; the JSON is not copied into app storage.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { config = false; telegramConfigLauncher.launch(arrayOf("application/json", "text/json", "text/plain")) }, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
+                        Icon(Icons.Default.VpnKey, null); Spacer(Modifier.width(8.dp)); Text("Import Telethon JSON")
+                    }
+                    OutlinedButton(onClick = {
+                        val credentials = TelegramConfigStore.telethonCredentials(context)
+                        if (credentials == null) {
+                            message = "Import a Telethon JSON configuration first."
+                        } else {
+                            busy = true
+                            scope.launch {
+                                try {
+                                    val result = withContext(Dispatchers.IO) { TelethonRuntime.testConnection(context, credentials) }
+                                    message = "Telethon connected • $result"
+                                } catch (e: Exception) {
+                                    message = "Telethon connection failed: ${e.message ?: "Unknown error"}"
+                                } finally { busy = false }
+                            }
+                        }
+                    }, modifier = Modifier.fillMaxWidth(), enabled = !busy && telegramStatus.contains("Telethon")) {
+                        Icon(Icons.Default.CloudDone, null); Spacer(Modifier.width(8.dp)); Text("Test Telegram connection")
+                    }
+                    OutlinedButton(onClick = {
+                        TelegramConfigStore.clearTelethon(context)
+                        telegramStatus = TelegramConfigStore.status(context)
+                        message = "Telethon session removed from this device."
+                    }, modifier = Modifier.fillMaxWidth(), enabled = !busy && telegramStatus.contains("Telethon")) {
+                        Icon(Icons.Default.Delete, null); Spacer(Modifier.width(8.dp)); Text("Remove Telethon session")
+                    }
+                    Text("Single-device mode • No separate upload server. Telethon runs inside the APK.", color = Teal, style = MaterialTheme.typography.labelSmall)
                 }
             },
             confirmButton = { TextButton(onClick = { config = false }) { Text("Close") } }
