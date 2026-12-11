@@ -22,6 +22,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -214,34 +215,48 @@ object TelegramRemoteFile {
             val credentials = TelegramConfigStore.telethonCredentials(context, requireAutoUpload = false)
                 ?: throw IllegalStateException("Telethon session configuration is missing")
             val messageId = fileId.removePrefix("telethon:")
+            require(messageId.matches(Regex("[0-9]+"))) { "Invalid Telethon message reference" }
             val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
             val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
-            val output = File(folder, "telegram_view_${System.currentTimeMillis()}_$safeName")
-            return TelethonRuntime.download(context, credentials, messageId, output)
+            val output = File(folder, "telegram_view_${UUID.randomUUID()}_$safeName")
+            return try {
+                TelethonRuntime.download(context, credentials, messageId, output)
+            } catch (e: Exception) {
+                output.delete()
+                throw e
+            }
         }
         if (fileId.startsWith("pyrogram:")) {
             val backend = TelegramConfigStore.pyrogramBackend(context, requireAutoUpload = false)
                 ?: throw IllegalStateException("Pyrogram backend configuration is missing")
             val messageId = fileId.removePrefix("pyrogram:")
+            require(messageId.matches(Regex("[0-9]+"))) { "Invalid Pyrogram message reference" }
             val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
             val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
-            val output = File(folder, "telegram_view_${System.currentTimeMillis()}_$safeName")
+            val output = File(folder, "telegram_view_${UUID.randomUUID()}_$safeName")
             val connection = (URL("${backend.first}/download/$messageId").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 setRequestProperty("X-API-Key", backend.second)
                 connectTimeout = 30000
                 readTimeout = 600000
             }
-            val code = connection.responseCode
-            if (code !in 200..299) {
-                val message = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            try {
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    val message = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    throw IllegalStateException("Pyrogram download failed (HTTP $code): $message")
+                }
+                connection.inputStream.use { input -> output.outputStream().buffered().use { input.copyTo(it) } }
+                if (!output.exists() || output.length() == 0L) {
+                    throw IllegalStateException("Downloaded Telegram file is empty")
+                }
+                return output
+            } catch (e: Exception) {
+                output.delete()
+                throw e
+            } finally {
                 connection.disconnect()
-                throw IllegalStateException("Pyrogram download failed (HTTP $code): $message")
             }
-            connection.inputStream.use { input -> output.outputStream().buffered().use { input.copyTo(it) } }
-            connection.disconnect()
-            if (!output.exists() || output.length() == 0L) throw IllegalStateException("Downloaded Telegram file is empty")
-            return output
         }
         val token = TelegramConfigStore.credentialsForViewing(context)
             ?: throw IllegalStateException("Telegram configuration is missing")
@@ -249,21 +264,39 @@ object TelegramRemoteFile {
         val api = URL("https://api.telegram.org/bot$token/getFile?file_id=$encodedId").openConnection() as HttpURLConnection
         api.connectTimeout = 20000
         api.readTimeout = 30000
-        val apiResponse = api.inputStream.bufferedReader().use { it.readText() }
-        api.disconnect()
+        val apiResponse = try {
+            val code = api.responseCode
+            val stream = if (code in 200..299) api.inputStream else api.errorStream
+            stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        } finally {
+            api.disconnect()
+        }
         val json = JSONObject(apiResponse)
         if (!json.optBoolean("ok")) throw IllegalStateException(json.optString("description", "Telegram getFile failed"))
         val path = json.getJSONObject("result").getString("file_path")
         val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
-        val output = File(folder, "telegram_view_${System.currentTimeMillis()}_$safeName")
+        val output = File(folder, "telegram_view_${UUID.randomUUID()}_$safeName")
         val download = URL("https://api.telegram.org/file/bot$token/$path").openConnection() as HttpURLConnection
         download.connectTimeout = 20000
         download.readTimeout = 120000
-        download.inputStream.use { input -> output.outputStream().use { input.copyTo(it) } }
-        download.disconnect()
-        if (!output.exists() || output.length() == 0L) throw IllegalStateException("Downloaded Telegram file is empty")
-        return output
+        try {
+            val code = download.responseCode
+            if (code !in 200..299) {
+                val message = download.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                throw IllegalStateException("Telegram file download failed (HTTP $code): $message")
+            }
+            download.inputStream.use { input -> output.outputStream().use { input.copyTo(it) } }
+            if (!output.exists() || output.length() == 0L) {
+                throw IllegalStateException("Downloaded Telegram file is empty")
+            }
+            return output
+        } catch (e: Exception) {
+            output.delete()
+            throw e
+        } finally {
+            download.disconnect()
+        }
     }
 }
 
