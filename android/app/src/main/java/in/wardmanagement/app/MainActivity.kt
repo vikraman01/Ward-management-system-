@@ -58,6 +58,12 @@ private fun WardApp() {
     }
     val scope = rememberCoroutineScope()
     val workbookSaveMutex = remember { Mutex() }
+    LaunchedEffect(config) {
+        if (config) {
+            telegramStatus = TelegramConfigStore.status(context)
+            includePatientDetailsInCaption = TelegramConfigStore.includePatientDetailsInCaption(context)
+        }
+    }
     val namedPatients = sheets["Ward_Census_Master"] ?: sheets["Patient_Register"]
     val detectedPatients = sheets.entries
         .filter { (_, rows) -> rows.isNotEmpty() }
