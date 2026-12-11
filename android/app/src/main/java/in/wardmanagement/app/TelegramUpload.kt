@@ -317,10 +317,13 @@ object TelegramUploadQueue {
         val request = OneTimeWorkRequestBuilder<TelegramUploadWorker>()
             .setInputData(Data.Builder()
                 .putString(TelegramUploadWorker.KEY_PATH, file.absolutePath)
-                .putString(TelegramUploadWorker.KEY_RECORD_ID, recordId)
-                .putString("patient_name", patientName).putString("patient_age", age)
-                .putString("patient_sex", sex).putString("patient_ip", ip)
-                .putString("study_date", date).putString("view", view).putString("notes", notes).build())
+                .putString(TelegramUploadWorker.KEY_RECORD_ID, recordId.take(128))
+                // WorkManager Data is limited to roughly 10 KB. Keep backup metadata
+                // bounded; the full notes remain safely stored in the local archive index.
+                .putString("patient_name", patientName.take(256)).putString("patient_age", age.take(32))
+                .putString("patient_sex", sex.take(32)).putString("patient_ip", ip.take(96))
+                .putString("study_date", date.take(32)).putString("view", view.take(96))
+                .putString("notes", notes.take(1000)).build())
             .setConstraints(
                 Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             )
