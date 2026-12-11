@@ -172,9 +172,9 @@ object TelegramConfigStore {
         return Triple(decrypt(encrypted), channel, p.getBoolean(KEY_PROTECT, true))
     }
 
-    fun pyrogramBackend(context: Context): Pair<String, String>? {
+    fun pyrogramBackend(context: Context, requireAutoUpload: Boolean = true): Pair<String, String>? {
         val p = prefs(context)
-        if (!p.getBoolean(KEY_AUTO, true)) return null
+        if (requireAutoUpload && !p.getBoolean(KEY_AUTO, true)) return null
         val url = p.getString(KEY_BACKEND_URL, null) ?: return null
         val key = p.getString(KEY_BACKEND_KEY, null) ?: return null
         return decrypt(url).trimEnd('/') to decrypt(key)
