@@ -56,7 +56,7 @@ def test_connection(api_id, api_hash, session_string, channel_id):
 
 def upload(api_id, api_hash, session_string, channel_id, file_path, caption):
     async def operation(client):
-        channel = await client.get_entity(int(channel_id))
+        channel = await _resolve_channel(client, channel_id)
         message = await client.send_file(
             channel,
             file_path,
@@ -72,7 +72,7 @@ def upload(api_id, api_hash, session_string, channel_id, file_path, caption):
 
 def download(api_id, api_hash, session_string, channel_id, message_id, output_path):
     async def operation(client):
-        channel = await client.get_entity(int(channel_id))
+        channel = await _resolve_channel(client, channel_id)
         message = await client.get_messages(channel, ids=int(message_id))
         if message is None or not message.media:
             raise RuntimeError("Telegram message or media was not found in the configured channel.")
