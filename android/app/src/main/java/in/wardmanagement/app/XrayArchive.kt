@@ -129,21 +129,24 @@ private class LocalXrayStore(private val context: Context) {
     }
 
     fun deleteLocalCopy(id: String) {
-        val items = all().map { item ->
-            if (item.id == id) {
-                if (item.filePath.isNotBlank()) File(item.filePath).delete()
-                item.copy(filePath = "")
-            } else item
+        val current = all()
+        val target = current.firstOrNull { it.id == id } ?: return
+        val updated = current.map { item ->
+            if (item.id == id) item.copy(filePath = "") else item
         }
-        write(items)
+        // Persist metadata first. If the index write fails, keep the original media file.
+        write(updated)
+        if (target.filePath.isNotBlank()) File(target.filePath).delete()
     }
 
     fun delete(id: String) {
-        val remaining = all().filterNot { item ->
-            if (item.id == id) { if (item.filePath.isNotBlank()) File(item.filePath).delete(); true } else false
-        }
-        TelegramUploadRegistry.remove(context, id)
+        val current = all()
+        val target = current.firstOrNull { it.id == id } ?: return
+        val remaining = current.filterNot { it.id == id }
+        // Commit the index before deleting media so a failed write cannot orphan a record.
         write(remaining)
+        TelegramUploadRegistry.remove(context, id)
+        if (target.filePath.isNotBlank()) File(target.filePath).delete()
     }
 
     fun cleanupUploadedLocalCopies(): Pair<Int, Long> {
