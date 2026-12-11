@@ -136,6 +136,7 @@ private class LocalXrayStore(private val context: Context) {
         val remaining = all().filterNot { item ->
             if (item.id == id) { if (item.filePath.isNotBlank()) File(item.filePath).delete(); true } else false
         }
+        TelegramUploadRegistry.remove(context, id)
         write(remaining)
     }
 
@@ -144,7 +145,7 @@ private class LocalXrayStore(private val context: Context) {
         var freedBytes = 0L
         val updated = all().map { item ->
             val file = item.filePath.takeIf { it.isNotBlank() }?.let(::File)
-            val telegramId = TelegramUploadRegistry.get(context, item.filename)
+            val telegramId = TelegramUploadRegistry.get(context, item.id, item.filename)
             if (file != null && file.exists() && telegramId.isNotBlank()) {
                 val size = file.length()
                 if (file.delete()) {
@@ -173,7 +174,7 @@ private class LocalXrayStore(private val context: Context) {
                         put("dateTaken", item.dateTaken); put("view", item.view); put("notes", item.notes)
                         put("filename", item.filename); put("mediaType", item.mediaType); put("savedAt", item.savedAt)
                         put("localAvailable", localExists)
-                        put("telegramFileId", TelegramUploadRegistry.get(context, item.filename))
+                        put("telegramFileId", TelegramUploadRegistry.get(context, item.id, item.filename))
                     })
                 }
             })
@@ -203,7 +204,7 @@ private class LocalXrayStore(private val context: Context) {
             )
             merged[id] = item
             val telegramId = o.optString("telegramFileId")
-            if (telegramId.isNotBlank() && item.filename.isNotBlank()) TelegramUploadRegistry.put(context, item.filename, telegramId)
+            if (telegramId.isNotBlank() && item.filename.isNotBlank()) TelegramUploadRegistry.put(context, item.id, item.filename, telegramId)
         }
         write(merged.values.toList())
         return array.length()
@@ -216,7 +217,7 @@ private class LocalXrayStore(private val context: Context) {
             writer.newLine()
             all().forEach { item ->
                 val local = item.filePath.isNotBlank() && File(item.filePath).exists()
-                val telegramId = TelegramUploadRegistry.get(context, item.filename)
+                val telegramId = TelegramUploadRegistry.get(context, item.id, item.filename)
                 val values = listOf(item.id,item.patientName,item.patientAge,item.patientSex,item.ipNumber,item.dateTaken,item.view,item.notes,item.mediaType,item.filename,local.toString(),telegramId.isNotBlank().toString(),telegramId,item.savedAt.toString())
                 writer.write(values.joinToString(",") { cell(it) })
                 writer.newLine()
@@ -240,7 +241,7 @@ private class LocalXrayStore(private val context: Context) {
                     put("id", item.id); put("patientKey", item.patientKey)
                     put("patientName", item.patientName); put("ipNumber", item.ipNumber)
                     put("patientAge", item.patientAge); put("patientSex", item.patientSex)
-                    put("telegramFileId", TelegramUploadRegistry.get(context, item.filename))
+                    put("telegramFileId", TelegramUploadRegistry.get(context, item.id, item.filename))
                     put("dateTaken", item.dateTaken); put("view", item.view)
                     put("notes", item.notes); put("filename", item.filename)
                     put("mediaType", item.mediaType); put("savedAt", item.savedAt)
@@ -284,7 +285,7 @@ private class LocalXrayStore(private val context: Context) {
                             mediaType = o.optString("mediaType", "image"), savedAt = o.optLong("savedAt")
                         )
                         val telegramId = o.optString("telegramFileId")
-                        if (telegramId.isNotBlank()) TelegramUploadRegistry.put(context, o.optString("filename", restoredFile?.name.orEmpty()), telegramId)
+                        if (telegramId.isNotBlank()) TelegramUploadRegistry.put(context, id, o.optString("filename", restoredFile?.name.orEmpty()), telegramId)
                     }
                     write(restored.distinctBy { it.id })
                     return restored.size
@@ -456,7 +457,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     val saved = withContext(Dispatchers.IO) {
                         store.add(uri, patientKey(patient), patientName(patient), patientIp(patient), patientAge(patient), patientSex(patient), date, view, notes)
                     }
-                    TelegramUploadQueue.enqueue(context, File(saved.filePath), saved.patientName, saved.patientAge, saved.patientSex, saved.ipNumber, saved.dateTaken, saved.view, saved.notes)
+                    TelegramUploadQueue.enqueue(context, File(saved.filePath), saved.patientName, saved.patientAge, saved.patientSex, saved.ipNumber, saved.dateTaken, saved.view, saved.notes, saved.id)
                     records = withContext(Dispatchers.IO) { store.all() }
                     notes = ""
                     preview = saved
@@ -476,7 +477,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     val saved = withContext(Dispatchers.IO) {
                         store.add(uri, patientKey(patient), patientName(patient), patientIp(patient), patientAge(patient), patientSex(patient), date, "CT video", notes, "video")
                     }
-                    TelegramUploadQueue.enqueue(context, File(saved.filePath), saved.patientName, saved.patientAge, saved.patientSex, saved.ipNumber, saved.dateTaken, saved.view, saved.notes)
+                    TelegramUploadQueue.enqueue(context, File(saved.filePath), saved.patientName, saved.patientAge, saved.patientSex, saved.ipNumber, saved.dateTaken, saved.view, saved.notes, saved.id)
                     records = withContext(Dispatchers.IO) { store.all() }
                     notes = ""
                 } catch (e: Exception) { error = e.message ?: "Could not save CT video" }
@@ -487,13 +488,13 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
 
     val patientOptions = patientRows.distinctBy { patientKey(it) }.sortedBy { patientName(it) }
     val localRecords = records.filter { it.filePath.isNotBlank() && File(it.filePath).exists() }
-    val telegramBackedRecords = records.filter { TelegramUploadRegistry.get(context, it.filename).isNotBlank() }
-    val pendingBackupRecords = localRecords.filter { TelegramUploadRegistry.get(context, it.filename).isBlank() }
+    val telegramBackedRecords = records.filter { TelegramUploadRegistry.get(context, it.id, it.filename).isNotBlank() }
+    val pendingBackupRecords = localRecords.filter { TelegramUploadRegistry.get(context, it.id, it.filename).isBlank() }
     val localStorageBytes = localRecords.sumOf { File(it.filePath).length() }
     val cxrCount = records.count { it.mediaType != "video" }
     val ctCount = records.count { it.mediaType == "video" }
-    val cleanupCount = localRecords.count { TelegramUploadRegistry.get(context, it.filename).isNotBlank() }
-    val cleanupBytes = localRecords.filter { TelegramUploadRegistry.get(context, it.filename).isNotBlank() }
+    val cleanupCount = localRecords.count { TelegramUploadRegistry.get(context, it.id, it.filename).isNotBlank() }
+    val cleanupBytes = localRecords.filter { TelegramUploadRegistry.get(context, it.id, it.filename).isNotBlank() }
         .sumOf { File(it.filePath).length() }
 
     val filtered = records.filter { record ->
@@ -728,7 +729,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     }
                     Text("${x.dateTaken} • ${x.filename}", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                     if (x.notes.isNotBlank()) Text(x.notes, modifier = Modifier.padding(top = 5.dp))
-                    val telegramFileId = TelegramUploadRegistry.get(context, x.filename)
+                    val telegramFileId = TelegramUploadRegistry.get(context, x.id, x.filename)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         if (localAvailable) {
                             TextButton(onClick = { if (x.mediaType == "video") openVideoExternally(context, x) { error = it } else preview = x }) { Text(if (x.mediaType == "video") "Play video" else "View full image") }
@@ -750,6 +751,18 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                                 }
                             }, enabled = !busy) { Text("View Telegram file") }
                             TextButton(onClick = { confirmDeleteLocal = x }, enabled = !busy) { Text("Delete local copy") }
+                        } else if (localAvailable) {
+                            TextButton(onClick = {
+                                if (!TelegramConfigStore.isAutoUploadReady(context)) {
+                                    error = "Configure Telegram backup and enable automatic uploads before retrying."
+                                } else {
+                                    TelegramUploadQueue.enqueue(
+                                        context, File(x.filePath), x.patientName, x.patientAge, x.patientSex,
+                                        x.ipNumber, x.dateTaken, x.view, x.notes, x.id
+                                    )
+                                    error = "Backup upload queued. Keep the local file until the archive shows it as uploaded."
+                                }
+                            }, enabled = !busy) { Text("Retry backup") }
                         }
                         TextButton(onClick = { confirmDelete = x }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
                             Icon(Icons.Default.Delete, null); Text("Delete")
