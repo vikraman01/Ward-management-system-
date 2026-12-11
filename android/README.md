@@ -87,7 +87,7 @@ The app encrypts the API ID, API hash and StringSession using AES-GCM with an An
 
 ### Implementation
 
-- Telethon 1.45.0 runs in the APK through Chaquopy 17.2.0 (Python 3.11).
+- Telethon 1.45.0 runs in the APK through Chaquopy 16.1.0 (Python 3.11).
 - Kotlin WorkManager schedules uploads and retries transient failures.
 - Telegram message IDs are stored as `telethon:<message_id>` in the local archive registry.
 - Downloads retrieve the corresponding message from the configured channel.
