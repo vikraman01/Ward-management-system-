@@ -268,7 +268,7 @@ class TelegramUploadWorker(
         DataOutputStream(connection.outputStream).use { out ->
             fun field(name: String, value: String) {
                 out.writeBytes("--$boundary\r\n")
-                out.writeBytes("Content-Disposition: form-data; name=\\"$name\\"\r\n\r\n")
+                out.writeBytes("Content-Disposition: form-data; name=\"$name\"\r\n\r\n")
                 out.write(value.toByteArray(Charsets.UTF_8))
                 out.writeBytes("\r\n")
             }
@@ -281,7 +281,7 @@ class TelegramUploadWorker(
             field("notes", inputData.getString("notes").orEmpty())
             field("protect_content", protect.toString())
             out.writeBytes("--$boundary\r\n")
-            out.writeBytes("Content-Disposition: form-data; name=\\"file\\"; filename=\\"${file.name}\\"\r\n")
+            out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"${file.name}\"\r\n")
             out.writeBytes("Content-Type: application/octet-stream\r\n\r\n")
             file.inputStream().buffered().use { it.copyTo(out) }
             out.writeBytes("\r\n--$boundary--\r\n")
