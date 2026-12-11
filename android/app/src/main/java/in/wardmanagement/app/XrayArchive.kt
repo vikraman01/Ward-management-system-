@@ -1,6 +1,7 @@
 package com.wardmanagement.app
 
 import android.content.Context
+import android.util.AtomicFile
 import android.net.Uri
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -71,11 +72,12 @@ private data class LocalXray(
 private class LocalXrayStore(private val context: Context) {
     private val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
     private val index = File(folder, "index.json")
+    private val atomicIndex = AtomicFile(index)
 
     fun all(): List<LocalXray> {
         if (!index.exists()) return emptyList()
         return try {
-            val array = JSONArray(index.readText())
+            val array = atomicIndex.openRead().bufferedReader(Charsets.UTF_8).use { JSONArray(it.readText()) }
             (0 until array.length()).mapNotNull { i ->
                 val o = array.optJSONObject(i) ?: return@mapNotNull null
                 LocalXray(
@@ -111,12 +113,17 @@ private class LocalXrayStore(private val context: Context) {
             else -> if (mediaType == "video") "mp4" else "jpg"
         }
         val file = File(folder, "$id.$ext")
-        context.contentResolver.openInputStream(uri).use { input ->
-            requireNotNull(input) { "Unable to read selected image" }.use { source ->
-                file.outputStream().use { target -> source.copyTo(target) }
+        try {
+            context.contentResolver.openInputStream(uri).use { input ->
+                requireNotNull(input) { "Unable to read selected image" }.use { source ->
+                    file.outputStream().use { target -> source.copyTo(target) }
+                }
             }
+            require(file.exists() && file.length() > 0L) { "The selected image could not be copied to app storage" }
+        } catch (e: Exception) {
+            file.delete()
+            throw e
         }
-        require(file.exists() && file.length() > 0L) { "The selected image could not be copied to app storage" }
         val item = LocalXray(id, patientKey, patientName, ip, age, sex, date, view, notes, file.absolutePath, file.name, mediaType, System.currentTimeMillis())
         write(all().plus(item))
         return item
@@ -306,10 +313,14 @@ private class LocalXrayStore(private val context: Context) {
                 put("mediaType", x.mediaType); put("savedAt", x.savedAt)
             })
         }
-        val temp = File(folder, "index.tmp")
-        temp.writeText(array.toString())
-        if (index.exists()) index.delete()
-        temp.renameTo(index)
+        val stream = atomicIndex.startWrite()
+        try {
+            stream.write(array.toString().toByteArray(Charsets.UTF_8))
+            atomicIndex.finishWrite(stream)
+        } catch (e: Exception) {
+            atomicIndex.failWrite(stream)
+            throw e
+        }
     }
 }
 
@@ -340,6 +351,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     var date by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())) }
     var notes by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
+    var mediaFilter by remember { mutableStateOf("All") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<LocalXray?>(null) }
@@ -517,7 +529,9 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
 
     val filtered = records.filter { record ->
         (archivePatientKey == null || record.patientKey == archivePatientKey) &&
-            (query.isBlank() || "${record.patientName} ${record.ipNumber}".contains(query, true))
+            (query.isBlank() || "${record.patientName} ${record.ipNumber}".contains(query, true)) &&
+            (mediaFilter == "All" || (mediaFilter == "CXR" && record.mediaType != "video") ||
+                (mediaFilter == "CT video" && record.mediaType == "video"))
     }.sortedWith(compareByDescending<LocalXray> { it.dateTaken }.thenByDescending { it.savedAt })
 
     LazyColumn(
@@ -686,7 +700,16 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     label = { Text("Search by patient name / IP number") },
                     singleLine = true
                 )
-                Text("${filtered.size} stored X-ray(s)", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("All", "CXR", "CT video").forEach { filter ->
+                        FilterChip(
+                            selected = mediaFilter == filter,
+                            onClick = { mediaFilter = filter },
+                            label = { Text(filter) }
+                        )
+                    }
+                }
+                Text("${filtered.size} matching record(s)", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
                 if (archivePatientKey != null) {
                     val patientRecords = filtered
                     val patientLabel = patientRecords.firstOrNull()?.patientName?.replace(Regex("[^A-Za-z0-9_-]"), "_") ?: "Patient"
