@@ -150,8 +150,8 @@ object TelegramRemoteFile {
             val messageId = fileId.removePrefix("pyrogram:")
             val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
             val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
-            val output = File(folder, "telegram_view_\${System.currentTimeMillis()}_$safeName")
-            val connection = (URL("\${backend.first}/download/$messageId").openConnection() as HttpURLConnection).apply {
+            val output = File(folder, "telegram_view_${System.currentTimeMillis()}_$safeName")
+            val connection = (URL("${backend.first}/download/$messageId").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 setRequestProperty("X-API-Key", backend.second)
                 connectTimeout = 30000
@@ -255,8 +255,8 @@ class TelegramUploadWorker(
     }
 
     private fun uploadViaPyrogram(file: File, backend: Pair<String, String>, protect: Boolean, caption: String): String {
-        val boundary = "WardManagerPyrogram\${System.currentTimeMillis()}"
-        val connection = (URL("\${backend.first}/upload").openConnection() as HttpURLConnection).apply {
+        val boundary = "WardManagerPyrogram${System.currentTimeMillis()}"
+        val connection = (URL("${backend.first}/upload").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 30000
@@ -267,10 +267,10 @@ class TelegramUploadWorker(
         }
         DataOutputStream(connection.outputStream).use { out ->
             fun field(name: String, value: String) {
-                out.writeBytes("--$boundary\\r\\n")
-                out.writeBytes("Content-Disposition: form-data; name=\\\"$name\\\"\\r\\n\\r\\n")
+                out.writeBytes("--$boundary\r\n")
+                out.writeBytes("Content-Disposition: form-data; name=\\"$name\\"\r\n\r\n")
                 out.write(value.toByteArray(Charsets.UTF_8))
-                out.writeBytes("\\r\\n")
+                out.writeBytes("\r\n")
             }
             field("patient_name", inputData.getString("patient_name").orEmpty())
             field("patient_age", inputData.getString("patient_age").orEmpty())
@@ -280,11 +280,11 @@ class TelegramUploadWorker(
             field("view", inputData.getString("view").orEmpty())
             field("notes", inputData.getString("notes").orEmpty())
             field("protect_content", protect.toString())
-            out.writeBytes("--$boundary\\r\\n")
-            out.writeBytes("Content-Disposition: form-data; name=\\\"file\\\"; filename=\\\"\${file.name}\\\"\\r\\n")
-            out.writeBytes("Content-Type: application/octet-stream\\r\\n\\r\\n")
+            out.writeBytes("--$boundary\r\n")
+            out.writeBytes("Content-Disposition: form-data; name=\\"file\\"; filename=\\"${file.name}\\"\r\n")
+            out.writeBytes("Content-Type: application/octet-stream\r\n\r\n")
             file.inputStream().buffered().use { it.copyTo(out) }
-            out.writeBytes("\\r\\n--$boundary--\\r\\n")
+            out.writeBytes("\r\n--$boundary--\r\n")
         }
         val code = connection.responseCode
         val response = (if (code in 200..299) connection.inputStream else connection.errorStream)
