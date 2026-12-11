@@ -770,6 +770,18 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     Text("${x.dateTaken} • ${x.filename}", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                     if (x.notes.isNotBlank()) Text(x.notes, modifier = Modifier.padding(top = 5.dp))
                     val telegramFileId = remember(x.id, x.filename, registryVersion) { TelegramUploadRegistry.get(context, x.id, x.filename) }
+                    val uploadStatus = remember(x.id, registryVersion) { TelegramUploadRegistry.status(context, x.id) }
+                    if (telegramFileId.isBlank() && localAvailable) {
+                        Text(
+                            "Telegram backup: $uploadStatus",
+                            color = when (uploadStatus) {
+                                "Uploaded" -> Color(0xFF087E8B)
+                                "Failed", "Local file missing", "Needs Telethon/Pyrogram", "Not configured" -> Color(0xFFB45309)
+                                else -> Color.Gray
+                            },
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         if (localAvailable) {
                             TextButton(onClick = { if (x.mediaType == "video") openVideoExternally(context, x) { error = it } else preview = x }) { Text(if (x.mediaType == "video") "Play video" else "View full image") }
@@ -802,7 +814,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                                     )
                                     error = "Backup upload queued. Keep the local file until the archive shows it as uploaded."
                                 }
-                            }, enabled = !busy) { Text("Retry backup") }
+                            }, enabled = !busy && uploadStatus !in setOf("Queued", "Uploading", "Retrying")) { Text("Retry backup") }
                         }
                         TextButton(onClick = { confirmDelete = x }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
                             Icon(Icons.Default.Delete, null); Text("Delete")
