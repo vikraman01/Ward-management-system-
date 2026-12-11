@@ -49,7 +49,8 @@ private fun WardApp() {
     var tab by remember { mutableStateOf(Tab.HOME) }
     var config by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf(if (sheets.isEmpty()) "Import your ward Excel workbook to get started." else "Local workbook loaded • Offline mode") }\n    var telegramStatus by remember { mutableStateOf(TelegramConfigStore.status(context)) }
+    var message by remember { mutableStateOf(if (sheets.isEmpty()) "Import your ward Excel workbook to get started." else "Local workbook loaded • Offline mode") }
+    var telegramStatus by remember { mutableStateOf(TelegramConfigStore.status(context)) }
     val scope = rememberCoroutineScope()
     val namedPatients = sheets["Ward_Census_Master"] ?: sheets["Patient_Register"]
     val detectedPatients = sheets.entries
