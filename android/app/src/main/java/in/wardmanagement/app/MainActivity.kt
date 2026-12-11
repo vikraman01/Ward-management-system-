@@ -199,7 +199,7 @@ private fun WardApp() {
                         Icon(Icons.Default.VpnKey, null); Spacer(Modifier.width(8.dp)); Text("Import Telethon JSON")
                     }
                     OutlinedButton(onClick = {
-                        val credentials = TelegramConfigStore.telethonCredentials(context)
+                        val credentials = TelegramConfigStore.telethonCredentials(context, requireAutoUpload = false)
                         if (credentials == null) {
                             message = "Import a Telethon JSON configuration first."
                         } else {
