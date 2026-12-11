@@ -3,6 +3,5 @@
   "api_hash": "REPLACE_WITH_32_CHARACTER_API_HASH",
   "session_string": "REPLACE_WITH_TELETHON_STRING_SESSION",
   "channel_id": -1001234567890,
-  "auto_upload": true,
-  "protect_content": true
+  "auto_upload": true
 }
