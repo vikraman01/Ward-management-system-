@@ -43,6 +43,9 @@ jobs:
             "build-tools;36.0.0" \
             "platform-tools"
 
+      - name: Validate embedded Python bridge syntax
+        run: python -m py_compile android/app/src/main/python/telethon_bridge.py
+
       # Same builder toolchain used by the FlipDuplex Android workflow.
       - uses: gradle/actions/setup-gradle@v4
         with:
