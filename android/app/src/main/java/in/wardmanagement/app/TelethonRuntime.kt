@@ -18,6 +18,7 @@ object TelethonRuntime {
         return Python.getInstance()
     }
 
+    @Synchronized
     fun testConnection(context: Context, credentials: TelethonCredentials): String {
         val result = python(context).getModule("telethon_bridge").callAttr(
             "test_connection",
@@ -29,6 +30,7 @@ object TelethonRuntime {
         return result.toString()
     }
 
+    @Synchronized
     fun upload(
         context: Context,
         credentials: TelethonCredentials,
@@ -48,6 +50,7 @@ object TelethonRuntime {
             ?: throw IllegalStateException("Telethon did not return a Telegram message ID.")
     }
 
+    @Synchronized
     fun download(
         context: Context,
         credentials: TelethonCredentials,
