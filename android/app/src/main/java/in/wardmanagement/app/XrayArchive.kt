@@ -717,6 +717,11 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(x.patientName, fontWeight = FontWeight.Bold, color = Color(0xFF12304A))
+                            Text(
+                                "${x.patientAge.ifBlank { "Age not recorded" }} • ${x.patientSex.ifBlank { "Sex not recorded" }}",
+                                color = Color(0xFF40596B),
+                                style = MaterialTheme.typography.bodySmall
+                            )
                             Text("IP: ${x.ipNumber.ifBlank { "Not recorded" }}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
                         }
                         AssistChip(onClick = { if (x.mediaType == "video") openVideoExternally(context, x) { error = it } else preview = x }, label = { Text(if (x.mediaType == "video") "CT video" else x.view) })
