@@ -73,8 +73,7 @@ Create a private JSON file with this structure (replace all example values):
   "api_hash": "32_CHARACTER_API_HASH",
   "session_string": "YOUR_TELETHON_STRING_SESSION",
   "channel_id": -1001234567890,
-  "auto_upload": true,
-  "protect_content": true
+  "auto_upload": true
 }
 ```
 
