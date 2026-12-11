@@ -319,6 +319,15 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     val context = LocalContext.current
     val store = remember { LocalXrayStore(context) }
     val scope = rememberCoroutineScope()
+    var registryRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(context) {
+        val preferences = context.getSharedPreferences("telegram_uploaded_file_ids", Context.MODE_PRIVATE)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            registryRevision++
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var records by remember { mutableStateOf(store.all()) }
     var selectedPatient by remember { mutableStateOf<Map<String, String>?>(null) }
     var addPatientPickerOpen by remember { mutableStateOf(false) }
@@ -487,15 +496,24 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     }
 
     val patientOptions = patientRows.distinctBy { patientKey(it) }.sortedBy { patientName(it) }
-    val localRecords = records.filter { it.filePath.isNotBlank() && File(it.filePath).exists() }
-    val telegramBackedRecords = records.filter { TelegramUploadRegistry.get(context, it.id, it.filename).isNotBlank() }
-    val pendingBackupRecords = localRecords.filter { TelegramUploadRegistry.get(context, it.id, it.filename).isBlank() }
-    val localStorageBytes = localRecords.sumOf { File(it.filePath).length() }
+    val registryVersion = registryRevision
+    val localRecords = remember(records) { records.filter { it.filePath.isNotBlank() && File(it.filePath).exists() } }
+    val telegramBackedRecords = remember(records, registryVersion) {
+        records.filter { TelegramUploadRegistry.get(context, it.id, it.filename).isNotBlank() }
+    }
+    val pendingBackupRecords = remember(localRecords, registryVersion) {
+        localRecords.filter { TelegramUploadRegistry.get(context, it.id, it.filename).isBlank() }
+    }
+    val localStorageBytes = remember(localRecords) { localRecords.sumOf { File(it.filePath).length() } }
     val cxrCount = records.count { it.mediaType != "video" }
     val ctCount = records.count { it.mediaType == "video" }
-    val cleanupCount = localRecords.count { TelegramUploadRegistry.get(context, it.id, it.filename).isNotBlank() }
-    val cleanupBytes = localRecords.filter { TelegramUploadRegistry.get(context, it.id, it.filename).isNotBlank() }
-        .sumOf { File(it.filePath).length() }
+    val cleanupCount = remember(localRecords, registryVersion) {
+        localRecords.count { TelegramUploadRegistry.get(context, it.id, it.filename).isNotBlank() }
+    }
+    val cleanupBytes = remember(localRecords, registryVersion) {
+        localRecords.filter { TelegramUploadRegistry.get(context, it.id, it.filename).isNotBlank() }
+            .sumOf { File(it.filePath).length() }
+    }
 
     val filtered = records.filter { record ->
         (archivePatientKey == null || record.patientKey == archivePatientKey) &&
@@ -729,7 +747,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                     }
                     Text("${x.dateTaken} • ${x.filename}", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                     if (x.notes.isNotBlank()) Text(x.notes, modifier = Modifier.padding(top = 5.dp))
-                    val telegramFileId = TelegramUploadRegistry.get(context, x.id, x.filename)
+                    val telegramFileId = remember(x.id, x.filename, registryVersion) { TelegramUploadRegistry.get(context, x.id, x.filename) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         if (localAvailable) {
                             TextButton(onClick = { if (x.mediaType == "video") openVideoExternally(context, x) { error = it } else preview = x }) { Text(if (x.mediaType == "video") "Play video" else "View full image") }
