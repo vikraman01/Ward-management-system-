@@ -2,12 +2,15 @@ package com.wardmanagement.app
 
 import android.content.Context
 import android.net.Uri
+import android.util.AtomicFile
 import android.util.Xml
 import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -16,11 +19,12 @@ typealias WardSheets = Map<String, List<Map<String, String>>>
 
 class WardLocalStore(context: Context) {
     private val file = java.io.File(context.filesDir, "ward_data.json")
+    private val atomicFile = AtomicFile(file)
 
     fun load(): WardSheets {
         if (!file.exists()) return emptyMap()
         return try {
-            val root = JSONObject(file.readText())
+            val root = atomicFile.openRead().bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
             buildMap {
                 val keys = root.keys()
                 while (keys.hasNext()) {
@@ -52,10 +56,14 @@ class WardLocalStore(context: Context) {
             }
             root.put(name, array)
         }
-        val temp = java.io.File(file.parentFile, "ward_data.tmp")
-        temp.writeText(root.toString())
-        if (file.exists() && !file.delete()) error("Could not replace local ward database")
-        if (!temp.renameTo(file)) error("Could not save local ward database")
+        val stream = atomicFile.startWrite()
+        try {
+            stream.write(root.toString().toByteArray(Charsets.UTF_8))
+            atomicFile.finishWrite(stream)
+        } catch (e: Exception) {
+            atomicFile.failWrite(stream)
+            throw e
+        }
     }
 }
 
@@ -65,12 +73,45 @@ class WardLocalStore(context: Context) {
  * plain values as inline strings. Formatting, formulas and charts are not preserved.
  */
 object WardXlsx {
+    private const val MAX_XLSX_ENTRIES = 3000
+    private const val MAX_XLSX_ENTRY_BYTES = 32 * 1024 * 1024
+    private const val MAX_XLSX_TOTAL_BYTES = 96L * 1024L * 1024L
+
+    private fun isRequiredXmlEntry(name: String): Boolean =
+        name == "xl/workbook.xml" ||
+            name == "xl/_rels/workbook.xml.rels" ||
+            name == "xl/sharedStrings.xml" ||
+            (name.startsWith("xl/") && name.endsWith(".xml"))
+
+    private fun readBounded(input: InputStream, maxBytes: Int): ByteArray {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            total += count
+            require(total <= maxBytes) { "An Excel XML entry is unexpectedly large." }
+            output.write(buffer, 0, count)
+        }
+        return output.toByteArray()
+    }
+
     fun read(input: InputStream): WardSheets {
         val entries = mutableMapOf<String, ByteArray>()
+        var totalXmlBytes = 0L
+        var entryCount = 0
         ZipInputStream(input).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
-                if (!entry.isDirectory) entries[entry.name] = zip.readBytes()
+                entryCount++
+                require(entryCount <= MAX_XLSX_ENTRIES) { "Excel workbook contains too many ZIP entries." }
+                if (!entry.isDirectory && isRequiredXmlEntry(entry.name)) {
+                    val data = readBounded(zip, MAX_XLSX_ENTRY_BYTES)
+                    totalXmlBytes += data.size
+                    require(totalXmlBytes <= MAX_XLSX_TOTAL_BYTES) { "Excel workbook XML is too large to safely import." }
+                    entries[entry.name] = data
+                }
                 zip.closeEntry()
             }
         }
@@ -89,16 +130,32 @@ object WardXlsx {
         return result
     }
 
+    private fun safeSheetNames(originalNames: List<String>): List<Pair<String, String>> {
+        val used = mutableSetOf<String>()
+        return originalNames.mapIndexed { index, original ->
+            val cleaned = original.replace(Regex("[\\\\/?*:\\[\\]]"), "_")
+                .trim().trim('\\'').take(31).ifBlank { "Sheet${index + 1}" }
+            var candidate = cleaned
+            var suffix = 2
+            while (!used.add(candidate.lowercase(Locale.ROOT))) {
+                val ending = " ($suffix)"
+                candidate = cleaned.take(31 - ending.length) + ending
+                suffix++
+            }
+            original to candidate
+        }
+    }
+
     fun write(output: OutputStream, sheets: WardSheets) {
         require(sheets.isNotEmpty()) { "There is no ward data to export" }
-        val names = sheets.keys.toList()
+        val names = safeSheetNames(sheets.keys.toList())
         ZipOutputStream(output).use { zip ->
             put(zip, "[Content_Types].xml", contentTypes(names.size))
             put(zip, "_rels/.rels", rootRelationships())
-            put(zip, "xl/workbook.xml", workbookXml(names))
+            put(zip, "xl/workbook.xml", workbookXml(names.map { it.second }))
             put(zip, "xl/_rels/workbook.xml.rels", workbookRelationships(names.size))
             names.forEachIndexed { index, name ->
-                put(zip, "xl/worksheets/sheet${index + 1}.xml", worksheetXml(sheets[name].orEmpty()))
+                put(zip, "xl/worksheets/sheet${index + 1}.xml", worksheetXml(sheets[name.first].orEmpty()))
             }
         }
     }
@@ -224,13 +281,37 @@ object WardXlsx {
     }
 
     private fun normalizeSheetPath(target: String): String {
-        val clean = target.removePrefix("/")
-        return if (clean.startsWith("xl/")) clean else "xl/" + clean.removePrefix("./")
+        val normalized = target.replace('\\\\', '/')
+        val rooted = normalized.startsWith("/")
+        val rawParts = (if (rooted) normalized.removePrefix("/") else "xl/$normalized")
+            .split("/")
+        val parts = mutableListOf<String>()
+        rawParts.forEach { part ->
+            when (part) {
+                "", "." -> Unit
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                else -> parts += part
+            }
+        }
+        require(parts.firstOrNull() == "xl") { "Workbook worksheet path is invalid." }
+        return parts.joinToString("/")
     }
 
-    private fun xmlEscape(value: String): String = value
-        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        .replace("\"", "&quot;").replace("'", "&apos;")
+    private fun xmlEscape(value: String): String {
+        val clean = StringBuilder()
+        var offset = 0
+        while (offset < value.length) {
+            val codePoint = value.codePointAt(offset)
+            val valid = codePoint == 0x9 || codePoint == 0xA || codePoint == 0xD ||
+                codePoint in 0x20..0xD7FF || codePoint in 0xE000..0xFFFD ||
+                codePoint in 0x10000..0x10FFFF
+            if (valid) clean.append(String(Character.toChars(codePoint)))
+            offset += Character.charCount(codePoint)
+        }
+        return clean.toString()
+            .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace("\"", "&quot;").replace("'", "&apos;")
+    }
 
     private fun cellReference(column: Int, row: Int): String {
         var n = column + 1
