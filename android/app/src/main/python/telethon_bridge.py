@@ -15,18 +15,20 @@ def _client(api_id, api_hash, session_string):
 async def _resolve_channel(client, channel_id):
     value = str(channel_id).strip()
     try:
-        return await client.get_entity(int(value))
+        target = int(value)
     except (ValueError, TypeError):
         return await client.get_entity(value)
+
+    try:
+        return await client.get_entity(target)
     except Exception:
         # A private channel ID may need its access hash. Search dialogs so
         # Telethon can use the entity cache populated by the account session.
-        target = int(value)
         async for dialog in client.iter_dialogs():
             if int(dialog.id) == target:
                 return dialog.entity
             raw_id = getattr(dialog.entity, "id", None)
-            if raw_id is not None and (int(raw_id) == target or int(raw_id) == abs(target) % 1000000000000):
+            if raw_id is not None and int(raw_id) == abs(target) % 1000000000000:
                 return dialog.entity
         raise RuntimeError("Configured channel was not found in this Telegram account's dialogs. Confirm membership and channel_id.")
 
