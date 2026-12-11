@@ -1,0 +1,9 @@
+{
+  "api_id": 123456,
+  "api_hash": "YOUR_TELEGRAM_API_HASH",
+  "session_string": "YOUR_PYROGRAM_SESSION_STRING",
+  "channel_id": "-1001234567890",
+  "access_key": "GENERATE_A_LONG_RANDOM_ACCESS_KEY",
+  "protect_content": true,
+  "max_upload_bytes": 2147483648
+}
