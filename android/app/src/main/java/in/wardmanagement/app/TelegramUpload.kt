@@ -30,6 +30,8 @@ object TelegramConfigStore {
     private const val KEY_CHANNEL = "channel_id"
     private const val KEY_AUTO = "auto_upload"
     private const val KEY_PROTECT = "protect_content"
+    private const val KEY_BACKEND_URL = "encrypted_pyrogram_backend_url"
+    private const val KEY_BACKEND_KEY = "encrypted_pyrogram_backend_key"
     private const val ALIAS = "ward_manager_telegram_key"
 
     private fun prefs(context: Context) =
@@ -73,25 +75,40 @@ object TelegramConfigStore {
         val json = JSONObject(jsonText)
         val token = json.optString("bot_token").trim()
         val channel = json.optString("channel_id").trim()
-        require(Regex("[0-9]{5,}:[A-Za-z0-9_-]{20,}").matches(token)) {
+        val backend = json.optJSONObject("pyrogram_backend")
+        val backendUrl = backend?.optString("base_url").orEmpty().trim().trimEnd('/')
+        val backendKey = backend?.optString("api_key").orEmpty().trim()
+        val botConfigured = token.isNotBlank() && channel.isNotBlank()
+        val backendConfigured = backendUrl.startsWith("https://") && backendKey.isNotBlank()
+        require(botConfigured || backendConfigured) {
+            "Configure Bot API credentials or an HTTPS pyrogram_backend with base_url and api_key"
+        }
+        if (token.isNotBlank()) require(Regex("[0-9]{5,}:[A-Za-z0-9_-]{20,}").matches(token)) {
             "Invalid Telegram bot token in configuration"
         }
-        require(channel.isNotBlank()) { "Telegram channel_id is required" }
-        prefs(context).edit()
-            .putString(KEY_TOKEN, encrypt(token))
-            .putString(KEY_CHANNEL, channel)
+        if (backendUrl.isNotBlank()) require(backendUrl.startsWith("https://") && backendKey.isNotBlank()) {
+            "Pyrogram backend must use HTTPS and include api_key"
+        }
+        val editor = prefs(context).edit()
             .putBoolean(KEY_AUTO, json.optBoolean("auto_upload", true))
             .putBoolean(KEY_PROTECT, json.optBoolean("protect_content", true))
-            .apply()
+        if (botConfigured) editor.putString(KEY_TOKEN, encrypt(token)).putString(KEY_CHANNEL, channel)
+        if (backendConfigured) editor.putString(KEY_BACKEND_URL, encrypt(backendUrl))
+            .putString(KEY_BACKEND_KEY, encrypt(backendKey))
+        editor.apply()
     }
 
     fun status(context: Context): String {
         val p = prefs(context)
-        return if (p.getString(KEY_TOKEN, null).isNullOrBlank() ||
-            p.getString(KEY_CHANNEL, null).isNullOrBlank()
-        ) "Not configured"
-        else if (p.getBoolean(KEY_AUTO, true)) "Configured • automatic upload ON"
-        else "Configured • automatic upload OFF"
+        val botReady = !p.getString(KEY_TOKEN, null).isNullOrBlank() && !p.getString(KEY_CHANNEL, null).isNullOrBlank()
+        val pyrogramReady = !p.getString(KEY_BACKEND_URL, null).isNullOrBlank() && !p.getString(KEY_BACKEND_KEY, null).isNullOrBlank()
+        return when {
+            !botReady && !pyrogramReady -> "Not configured"
+            !p.getBoolean(KEY_AUTO, true) -> "Configured • automatic upload OFF"
+            botReady && pyrogramReady -> "Bot + Pyrogram backend configured"
+            pyrogramReady -> "Pyrogram backend configured"
+            else -> "Bot API configured"
+        }
     }
 
     fun credentialsForViewing(context: Context): String? {
@@ -106,6 +123,14 @@ object TelegramConfigStore {
         if (!p.getBoolean(KEY_AUTO, true)) return null
         return Triple(decrypt(encrypted), channel, p.getBoolean(KEY_PROTECT, true))
     }
+
+    fun pyrogramBackend(context: Context): Pair<String, String>? {
+        val p = prefs(context)
+        if (!p.getBoolean(KEY_AUTO, true)) return null
+        val url = p.getString(KEY_BACKEND_URL, null) ?: return null
+        val key = p.getString(KEY_BACKEND_KEY, null) ?: return null
+        return decrypt(url).trimEnd('/') to decrypt(key)
+    }
 }
 
 object TelegramUploadRegistry {
@@ -119,6 +144,30 @@ object TelegramUploadRegistry {
 
 object TelegramRemoteFile {
     fun download(context: Context, fileId: String, originalName: String): File {
+        if (fileId.startsWith("pyrogram:")) {
+            val backend = TelegramConfigStore.pyrogramBackend(context)
+                ?: throw IllegalStateException("Pyrogram backend configuration is missing")
+            val messageId = fileId.removePrefix("pyrogram:")
+            val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
+            val output = File(folder, "telegram_view_\${System.currentTimeMillis()}_$safeName")
+            val connection = (URL("\${backend.first}/download/$messageId").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("X-API-Key", backend.second)
+                connectTimeout = 30000
+                readTimeout = 600000
+            }
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                val message = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                connection.disconnect()
+                throw IllegalStateException("Pyrogram download failed (HTTP $code): $message")
+            }
+            connection.inputStream.use { input -> output.outputStream().buffered().use { input.copyTo(it) } }
+            connection.disconnect()
+            if (!output.exists() || output.length() == 0L) throw IllegalStateException("Downloaded Telegram file is empty")
+            return output
+        }
         val token = TelegramConfigStore.credentialsForViewing(context)
             ?: throw IllegalStateException("Telegram configuration is missing")
         val encodedId = java.net.URLEncoder.encode(fileId, "UTF-8")
@@ -172,12 +221,15 @@ class TelegramUploadWorker(
         try {
             val file = File(inputData.getString(KEY_PATH).orEmpty())
             if (!file.exists() || !file.isFile) return@withContext Result.failure()
-            if (file.length() > MAX_BYTES) return@withContext Result.failure(
-                Data.Builder().putString("message", "File exceeds Telegram Bot API 50 MB limit").build()
-            )
+            val backend = TelegramConfigStore.pyrogramBackend(applicationContext)
             val credentials = TelegramConfigStore.credentials(applicationContext)
-                ?: return@withContext Result.success()
-            val (token, channel, protect) = credentials
+            if (file.length() > BOT_API_MAX_BYTES && backend == null) {
+                return@withContext Result.failure(
+                    Data.Builder().putString("message", "File exceeds the 50 MB Bot API limit. Configure the HTTPS Pyrogram backend for large files.").build()
+                )
+            }
+            if (backend == null && credentials == null) return@withContext Result.success()
+            val protect = credentials?.third ?: true
             val caption = buildString {
                 append("Patient: ").append(inputData.getString("patient_name").orEmpty())
                 append("\nAge: ").append(inputData.getString("patient_age").orEmpty().ifBlank { "Not recorded" })
@@ -187,13 +239,63 @@ class TelegramUploadWorker(
                 append("\nStudy: ").append(inputData.getString("view").orEmpty())
                 inputData.getString("notes")?.takeIf { it.isNotBlank() }?.let { append("\nNotes: ").append(it) }
             }
-            val telegramFileId = upload(file, token, channel, protect, caption)
+            val telegramFileId = if (file.length() > BOT_API_MAX_BYTES) {
+                uploadViaPyrogram(file, backend!!, protect, caption)
+            } else if (credentials != null) {
+                upload(file, credentials.first, credentials.second, protect, caption)
+            } else {
+                uploadViaPyrogram(file, backend!!, protect, caption)
+            }
             TelegramUploadRegistry.put(applicationContext, file.name, telegramFileId)
             Result.success()
         } catch (e: Exception) {
             if (runAttemptCount < 5) Result.retry()
             else Result.failure(Data.Builder().putString("message", e.message ?: "Telegram upload failed").build())
         }
+    }
+
+    private fun uploadViaPyrogram(file: File, backend: Pair<String, String>, protect: Boolean, caption: String): String {
+        val boundary = "WardManagerPyrogram\${System.currentTimeMillis()}"
+        val connection = (URL("\${backend.first}/upload").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 30000
+            readTimeout = 600000
+            setRequestProperty("X-API-Key", backend.second)
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            setChunkedStreamingMode(1024 * 1024)
+        }
+        DataOutputStream(connection.outputStream).use { out ->
+            fun field(name: String, value: String) {
+                out.writeBytes("--$boundary\\r\\n")
+                out.writeBytes("Content-Disposition: form-data; name=\\\"$name\\\"\\r\\n\\r\\n")
+                out.write(value.toByteArray(Charsets.UTF_8))
+                out.writeBytes("\\r\\n")
+            }
+            field("patient_name", inputData.getString("patient_name").orEmpty())
+            field("patient_age", inputData.getString("patient_age").orEmpty())
+            field("patient_sex", inputData.getString("patient_sex").orEmpty())
+            field("patient_ip", inputData.getString("patient_ip").orEmpty())
+            field("study_date", inputData.getString("study_date").orEmpty())
+            field("view", inputData.getString("view").orEmpty())
+            field("notes", inputData.getString("notes").orEmpty())
+            field("protect_content", protect.toString())
+            out.writeBytes("--$boundary\\r\\n")
+            out.writeBytes("Content-Disposition: form-data; name=\\\"file\\\"; filename=\\\"\${file.name}\\\"\\r\\n")
+            out.writeBytes("Content-Type: application/octet-stream\\r\\n\\r\\n")
+            file.inputStream().buffered().use { it.copyTo(out) }
+            out.writeBytes("\\r\\n--$boundary--\\r\\n")
+        }
+        val code = connection.responseCode
+        val response = (if (code in 200..299) connection.inputStream else connection.errorStream)
+            ?.bufferedReader()?.use { it.readText() }.orEmpty()
+        connection.disconnect()
+        val json = JSONObject(response)
+        if (code !in 200..299 || !json.optBoolean("ok", false)) {
+            throw IllegalStateException(json.optString("detail", "Pyrogram upload failed (HTTP $code)"))
+        }
+        return json.optString("telegram_ref").takeIf { it.startsWith("pyrogram:") }
+            ?: throw IllegalStateException("Pyrogram service did not return a Telegram reference")
     }
 
     private fun upload(file: File, token: String, channel: String, protect: Boolean, caption: String): String {
@@ -239,6 +341,6 @@ class TelegramUploadWorker(
 
     companion object {
         const val KEY_PATH = "file_path"
-        private const val MAX_BYTES = 50L * 1024L * 1024L
+        private const val BOT_API_MAX_BYTES = 50L * 1024L * 1024L
     }
 }
