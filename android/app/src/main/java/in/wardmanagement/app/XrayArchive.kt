@@ -911,7 +911,12 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     preview?.let { x ->
         ZoomableXrayDialog(
             xray = x,
-            onDismiss = { preview = null },
+            onDismiss = {
+                val previewFile = File(x.filePath)
+                val temporaryFolder = File(context.cacheDir, "telegram_downloads")
+                if (previewFile.parentFile == temporaryFolder) previewFile.delete()
+                preview = null
+            },
             onImageError = { error = "Image preview failed. Try a JPG or PNG copy." }
         )
     }
