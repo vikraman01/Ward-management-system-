@@ -55,7 +55,10 @@ GitHub Actions builds a debug APK on changes under `android/`.
 - This is a **single-device local-storage build**. There is no automatic multi-phone synchronisation.
 - Imported records are stored in app-private storage. Uninstalling the app or clearing its data removes the local database and X-ray archive.
 - Export the workbook regularly and back up X-ray images separately; the workbook export does not include X-ray image files.
-- The current screens are primarily read-focused. Full patient CRUD, admission/discharge workflows, investigation status editing, audit history, encrypted backup/restore and in-app report generation remain follow-up implementation work.
+- Patient and investigation screens support local add/edit/delete workflows; admission/discharge and investigation changes are stored in the local workbook.
+- The archive supports image/video filtering, metadata export, ZIP backup/restore and Telegram-backed remote retrieval.
+- The local workbook and archive indexes use atomic file replacement. The workbook importer rejects oversized XML entries.
+- The app does not yet provide multi-user synchronisation, role-based access, audit history or encryption of the local clinical database. Treat it as a single-device utility, not a production clinical record system.
 - Use synthetic data for testing until access controls, encryption, audit logging, backup and clinical validation are completed. Do not treat this initial build as a production clinical record system.
 
 
@@ -99,7 +102,8 @@ The app encrypts the API ID, API hash and StringSession using AES-GCM with an An
 
 - Telethon runs as a logged-in Telegram user, not as a bot. It can access anything that account can access. Use a dedicated Telegram account with access only to the intended private archive channel.
 - Telegram account API credentials and StringSession are highly sensitive. Never commit real credentials or session strings to GitHub, send them in chat, or include them in logs.
-- Telegram's content-protection setting is not currently applied to Telethon uploads; do not assume uploaded media is protected against forwarding or saving.
+- Patient identifiers and notes are excluded from Telegram captions by default. The Settings switch **Include patient details in Telegram captions** opts in to sending patient name, age, sex, IP number and notes with each upload. Image pixels and original filenames may still contain identifying information.
+- Telegram's content-protection setting is not currently applied to Telethon uploads; do not assume uploaded media is protected against forwarding or saving. Bot API and Pyrogram uploads use the configured protection flag.
 - Upload limits and rate limits are determined by Telegram and the account/client environment. Very large video uploads must be tested on the target device and network.
 - WorkManager retries uploads, but Android may defer background work under battery/network restrictions. Keep the original local file until the app confirms upload success.
 - This integration has not been tested against a real Telegram account in CI. The GitHub build can verify compilation and packaging, not live authentication or media transfer.
