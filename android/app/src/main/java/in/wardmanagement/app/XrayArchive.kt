@@ -671,7 +671,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Import Telegram config JSON") }
-                    Text("Uploads are queued on this phone when imaging is saved and a network is available. Original files are sent as documents without patient details in the caption.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                    Text("Uploads are queued on this phone when imaging is saved and a network is available. Patient identifiers and notes are excluded from Telegram captions by default; you can explicitly enable them in Settings. The image itself and its filename may still identify the patient.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                     if (patientOptions.isEmpty()) Text("No patient records were detected in the imported workbook. Import the worksheet containing patient names and IP numbers.", color = Color(0xFFB45309), style = MaterialTheme.typography.bodySmall)
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
