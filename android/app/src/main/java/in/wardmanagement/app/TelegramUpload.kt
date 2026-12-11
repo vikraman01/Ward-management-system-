@@ -155,6 +155,9 @@ object TelegramConfigStore {
         prefs(context).edit().putBoolean(KEY_INCLUDE_DETAILS, enabled).apply()
     }
 
+    fun protectContent(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_PROTECT, true)
+
     fun isAutoUploadReady(context: Context): Boolean {
         val p = prefs(context)
         if (!p.getBoolean(KEY_AUTO, true)) return false
@@ -199,8 +202,21 @@ object TelegramUploadRegistry {
     // Filename fallback preserves compatibility with archives created by earlier app versions.
     fun put(context: Context, recordId: String, filename: String, fileId: String) {
         require(recordId.isNotBlank()) { "Archive record ID is missing" }
-        preferences(context).edit().putString("record:$recordId", fileId).apply()
+        preferences(context).edit()
+            .putString("record:$recordId", fileId)
+            .putString("upload_status:$recordId", "Uploaded")
+            .apply()
     }
+
+    fun setStatus(context: Context, recordId: String, status: String) {
+        if (recordId.isBlank()) return
+        preferences(context).edit()
+            .putString("upload_status:$recordId", status.take(48))
+            .apply()
+    }
+
+    fun status(context: Context, recordId: String): String =
+        preferences(context).getString("upload_status:$recordId", "Not queued").orEmpty()
 
     fun put(context: Context, filename: String, fileId: String) {
         preferences(context).edit().putString(filename, fileId).apply()
@@ -214,7 +230,8 @@ object TelegramUploadRegistry {
         preferences(context).getString(filename, "").orEmpty()
 
     fun remove(context: Context, recordId: String) {
-        preferences(context).edit().remove("record:$recordId").apply()
+        preferences(context).edit().remove("record:$recordId")
+            .remove("upload_status:$recordId").apply()
     }
 }
 
@@ -330,6 +347,10 @@ object TelegramUploadQueue {
         recordId: String = file.name
     ) {
         if (!file.exists() || !file.isFile || recordId.isBlank()) return
+        val previousStatus = TelegramUploadRegistry.status(context, recordId)
+        if (previousStatus !in setOf("Queued", "Uploading", "Retrying")) {
+            TelegramUploadRegistry.setStatus(context, recordId, "Queued")
+        }
         val request = OneTimeWorkRequestBuilder<TelegramUploadWorker>()
             .setInputData(Data.Builder()
                 .putString(TelegramUploadWorker.KEY_PATH, file.absolutePath)
@@ -361,17 +382,26 @@ class TelegramUploadWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
             val file = File(inputData.getString(KEY_PATH).orEmpty())
-            if (!file.exists() || !file.isFile) return@withContext Result.failure()
+            val recordId = inputData.getString(KEY_RECORD_ID).orEmpty().ifBlank { file.name }
+            if (!file.exists() || !file.isFile) {
+                TelegramUploadRegistry.setStatus(applicationContext, recordId, "Local file missing")
+                return@withContext Result.failure()
+            }
             val telethon = TelegramConfigStore.telethonCredentials(applicationContext)
             val backend = TelegramConfigStore.pyrogramBackend(applicationContext)
             val credentials = TelegramConfigStore.credentials(applicationContext)
             if (file.length() > BOT_API_MAX_BYTES && telethon == null && backend == null) {
+                TelegramUploadRegistry.setStatus(applicationContext, recordId, "Needs Telethon/Pyrogram")
                 return@withContext Result.failure(
                     Data.Builder().putString("message", "File exceeds the 50 MB hosted Bot API limit. Import a Telethon session or configure the legacy upload backend.").build()
                 )
             }
-            if (telethon == null && backend == null && credentials == null) return@withContext Result.success()
-            val protect = credentials?.third ?: true
+            if (telethon == null && backend == null && credentials == null) {
+                TelegramUploadRegistry.setStatus(applicationContext, recordId, "Not configured")
+                return@withContext Result.failure()
+            }
+            TelegramUploadRegistry.setStatus(applicationContext, recordId, "Uploading")
+            val protect = TelegramConfigStore.protectContent(applicationContext)
             val includeDetails = TelegramConfigStore.includePatientDetailsInCaption(applicationContext)
             val caption = buildString {
                 if (includeDetails) {
@@ -386,7 +416,6 @@ class TelegramUploadWorker(
                 append("\nDate: ").append(inputData.getString("study_date").orEmpty())
                 append("\nStudy: ").append(inputData.getString("view").orEmpty())
             }
-            val recordId = inputData.getString(KEY_RECORD_ID).orEmpty().ifBlank { file.name }
             val safeCaption = if (caption.length > 1024) caption.take(1021) + "…" else caption
             val telegramFileId = if (telethon != null) {
                 "telethon:" + TelethonRuntime.upload(applicationContext, telethon, file, safeCaption)
@@ -400,10 +429,18 @@ class TelegramUploadWorker(
             TelegramUploadRegistry.put(applicationContext, recordId, file.name, telegramFileId)
             Result.success()
         } catch (cancelled: CancellationException) {
+            val recordId = inputData.getString(KEY_RECORD_ID).orEmpty()
+            TelegramUploadRegistry.setStatus(applicationContext, recordId, "Paused")
             throw cancelled
         } catch (e: Exception) {
-            if (runAttemptCount < 5) Result.retry()
-            else Result.failure(Data.Builder().putString("message", e.message ?: "Telegram upload failed").build())
+            val recordId = inputData.getString(KEY_RECORD_ID).orEmpty()
+            return@withContext if (runAttemptCount < 5) {
+                TelegramUploadRegistry.setStatus(applicationContext, recordId, "Retrying")
+                Result.retry()
+            } else {
+                TelegramUploadRegistry.setStatus(applicationContext, recordId, "Failed")
+                Result.failure(Data.Builder().putString("message", e.message ?: "Telegram upload failed").build())
+            }
         }
     }
 
