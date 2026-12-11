@@ -170,7 +170,16 @@ object TelegramUploadRegistry {
 
 object TelegramRemoteFile {
     fun download(context: Context, fileId: String, originalName: String): File {
-        if (fileId.startsWith("telethon:")) {\n            val credentials = TelegramConfigStore.telethonCredentials(context)\n                ?: throw IllegalStateException("Telethon session configuration is missing")\n            val messageId = fileId.removePrefix("telethon:")\n            val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")\n            val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }\n            val output = File(folder, "telegram_view_${System.currentTimeMillis()}_$safeName")\n            return TelethonRuntime.download(context, credentials, messageId, output)\n        }\n        if (fileId.startsWith("pyrogram:")) {
+        if (fileId.startsWith("telethon:")) {
+            val credentials = TelegramConfigStore.telethonCredentials(context)
+                ?: throw IllegalStateException("Telethon session configuration is missing")
+            val messageId = fileId.removePrefix("telethon:")
+            val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
+            val output = File(folder, "telegram_view_${System.currentTimeMillis()}_$safeName")
+            return TelethonRuntime.download(context, credentials, messageId, output)
+        }
+        if (fileId.startsWith("pyrogram:")) {
             val backend = TelegramConfigStore.pyrogramBackend(context)
                 ?: throw IllegalStateException("Pyrogram backend configuration is missing")
             val messageId = fileId.removePrefix("pyrogram:")
