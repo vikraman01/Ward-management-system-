@@ -12,6 +12,25 @@ def _client(api_id, api_hash, session_string):
     return TelegramClient(StringSession(session_string), int(api_id), str(api_hash))
 
 
+async def _resolve_channel(client, channel_id):
+    value = str(channel_id).strip()
+    try:
+        return await client.get_entity(int(value))
+    except (ValueError, TypeError):
+        return await client.get_entity(value)
+    except Exception:
+        # A private channel ID may need its access hash. Search dialogs so
+        # Telethon can use the entity cache populated by the account session.
+        target = int(value)
+        async for dialog in client.iter_dialogs():
+            if int(dialog.id) == target:
+                return dialog.entity
+            raw_id = getattr(dialog.entity, "id", None)
+            if raw_id is not None and (int(raw_id) == target or int(raw_id) == abs(target) % 1000000000000):
+                return dialog.entity
+        raise RuntimeError("Configured channel was not found in this Telegram account's dialogs. Confirm membership and channel_id.")
+
+
 async def _run_connection(api_id, api_hash, session_string, operation):
     client = _client(api_id, api_hash, session_string)
     try:
@@ -27,7 +46,7 @@ async def _run_connection(api_id, api_hash, session_string, operation):
 def test_connection(api_id, api_hash, session_string, channel_id):
     async def operation(client):
         me = await client.get_me()
-        channel = await client.get_entity(int(channel_id))
+        channel = await _resolve_channel(client, channel_id)
         title = getattr(channel, "title", None) or getattr(channel, "username", None) or str(channel_id)
         return "%s|%s" % (getattr(me, "username", None) or getattr(me, "first_name", "Telegram account"), title)
     return asyncio.run(_run_connection(api_id, api_hash, session_string, operation))
