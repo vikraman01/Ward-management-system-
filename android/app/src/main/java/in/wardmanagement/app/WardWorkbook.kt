@@ -22,7 +22,6 @@ class WardLocalStore(context: Context) {
     private val atomicFile = AtomicFile(file)
 
     fun load(): WardSheets {
-        if (!file.exists()) return emptyMap()
         return try {
             val root = atomicFile.openRead().bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
             buildMap {
@@ -134,7 +133,7 @@ object WardXlsx {
         val used = mutableSetOf<String>()
         return originalNames.mapIndexed { index, original ->
             val cleaned = original.replace(Regex("[\\\\/?*:\\[\\]]"), "_")
-                .trim().trim('\\'').take(31).ifBlank { "Sheet${index + 1}" }
+                .trim().trim { it == 0x27.toChar() }.take(31).ifBlank { "Sheet${index + 1}" }
             var candidate = cleaned
             var suffix = 2
             while (!used.add(candidate.lowercase(Locale.ROOT))) {
@@ -283,8 +282,12 @@ object WardXlsx {
     private fun normalizeSheetPath(target: String): String {
         val normalized = target.replace('\\\\', '/')
         val rooted = normalized.startsWith("/")
-        val rawParts = (if (rooted) normalized.removePrefix("/") else "xl/$normalized")
-            .split("/")
+        val rootedPath = when {
+            rooted -> normalized.removePrefix("/")
+            normalized.startsWith("xl/") -> normalized
+            else -> "xl/$normalized"
+        }
+        val rawParts = rootedPath.split("/")
         val parts = mutableListOf<String>()
         rawParts.forEach { part ->
             when (part) {
