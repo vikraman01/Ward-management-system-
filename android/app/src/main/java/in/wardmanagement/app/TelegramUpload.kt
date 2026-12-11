@@ -210,6 +210,13 @@ object TelegramUploadRegistry {
 }
 
 object TelegramRemoteFile {
+    private fun temporaryDownloadFolder(context: Context): File {
+        val folder = File(context.cacheDir, "telegram_downloads").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
+        folder.listFiles()?.filter { it.isFile && it.lastModified() < cutoff }?.forEach { it.delete() }
+        return folder
+    }
+
     fun download(context: Context, fileId: String, originalName: String): File {
         if (fileId.startsWith("telethon:")) {
             val credentials = TelegramConfigStore.telethonCredentials(context, requireAutoUpload = false)
@@ -217,7 +224,7 @@ object TelegramRemoteFile {
             val messageId = fileId.removePrefix("telethon:")
             require(messageId.matches(Regex("[0-9]+"))) { "Invalid Telethon message reference" }
             val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
+            val folder = temporaryDownloadFolder(context)
             val output = File(folder, "telegram_view_${UUID.randomUUID()}_$safeName")
             return try {
                 TelethonRuntime.download(context, credentials, messageId, output)
@@ -232,7 +239,7 @@ object TelegramRemoteFile {
             val messageId = fileId.removePrefix("pyrogram:")
             require(messageId.matches(Regex("[0-9]+"))) { "Invalid Pyrogram message reference" }
             val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
+            val folder = temporaryDownloadFolder(context)
             val output = File(folder, "telegram_view_${UUID.randomUUID()}_$safeName")
             val connection = (URL("${backend.first}/download/$messageId").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -275,7 +282,7 @@ object TelegramRemoteFile {
         if (!json.optBoolean("ok")) throw IllegalStateException(json.optString("description", "Telegram getFile failed"))
         val path = json.getJSONObject("result").getString("file_path")
         val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
+        val folder = temporaryDownloadFolder(context)
         val output = File(folder, "telegram_view_${UUID.randomUUID()}_$safeName")
         val download = URL("https://api.telegram.org/file/bot$token/$path").openConnection() as HttpURLConnection
         download.connectTimeout = 20000
