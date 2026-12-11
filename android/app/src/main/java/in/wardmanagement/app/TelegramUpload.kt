@@ -30,85 +30,112 @@ object TelegramConfigStore {
     private const val KEY_CHANNEL = "channel_id"
     private const val KEY_AUTO = "auto_upload"
     private const val KEY_PROTECT = "protect_content"
+    private const val KEY_API_ID = "encrypted_telethon_api_id"
+    private const val KEY_API_HASH = "encrypted_telethon_api_hash"
+    private const val KEY_SESSION = "encrypted_telethon_session"
+    private const val KEY_TELETHON_CHANNEL = "telethon_channel_id"
     private const val KEY_BACKEND_URL = "encrypted_pyrogram_backend_url"
     private const val KEY_BACKEND_KEY = "encrypted_pyrogram_backend_key"
     private const val ALIAS = "ward_manager_telegram_key"
 
-    private fun prefs(context: Context) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private fun secretKey(): java.security.Key {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         ks.getKey(ALIAS, null)?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-            ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setRandomizedEncryptionRequired(true)
-                .build()
-        )
+        generator.init(KeyGenParameterSpec.Builder(
+            ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true).build())
         return generator.generateKey()
     }
 
     private fun encrypt(value: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-        val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        val combined = cipher.iv + encrypted
-        return Base64.encodeToString(combined, Base64.NO_WRAP)
+        return Base64.encodeToString(cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
     }
 
     private fun decrypt(value: String): String {
         val combined = Base64.decode(value, Base64.NO_WRAP)
-        require(combined.size > 12) { "Stored Telegram token is invalid" }
-        val iv = combined.copyOfRange(0, 12)
-        val encrypted = combined.copyOfRange(12, combined.size)
+        require(combined.size > 12) { "Stored Telegram credential is invalid" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
-        return cipher.doFinal(encrypted).toString(Charsets.UTF_8)
+        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, combined.copyOfRange(0, 12)))
+        return cipher.doFinal(combined.copyOfRange(12, combined.size)).toString(Charsets.UTF_8)
     }
 
     fun importConfig(context: Context, jsonText: String) {
         val json = JSONObject(jsonText)
+        val telethon = json.optJSONObject("telethon") ?: json
+        val apiId = telethon.optInt("api_id", 0)
+        val apiHash = telethon.optString("api_hash").trim()
+        val session = telethon.optString("session_string").trim()
+        val telethonChannel = telethon.optString("channel_id").trim()
+        val telethonConfigured = apiId > 0 && apiHash.isNotBlank() && session.isNotBlank() && telethonChannel.isNotBlank()
+
         val token = json.optString("bot_token").trim()
-        val channel = json.optString("channel_id").trim()
+        val botChannel = json.optString("bot_channel_id", json.optString("channel_id")).trim()
+        val botConfigured = token.isNotBlank() && botChannel.isNotBlank()
         val backend = json.optJSONObject("pyrogram_backend")
         val backendUrl = backend?.optString("base_url").orEmpty().trim().trimEnd('/')
         val backendKey = backend?.optString("api_key").orEmpty().trim()
-        val botConfigured = token.isNotBlank() && channel.isNotBlank()
         val backendConfigured = backendUrl.startsWith("https://") && backendKey.isNotBlank()
-        require(botConfigured || backendConfigured) {
-            "Configure Bot API credentials or an HTTPS pyrogram_backend with base_url and api_key"
+
+        require(telethonConfigured || botConfigured || backendConfigured) {
+            "JSON must contain Telethon api_id, api_hash, session_string and channel_id."
+        }
+        if (telethonConfigured) {
+            require(apiHash.matches(Regex("[A-Fa-f0-9]{32}"))) { "Telethon api_hash must be a 32-character hexadecimal value." }
+            require(session.length > 40) { "Telethon session_string appears incomplete." }
         }
         if (token.isNotBlank()) require(Regex("[0-9]{5,}:[A-Za-z0-9_-]{20,}").matches(token)) {
             "Invalid Telegram bot token in configuration"
         }
-        if (backendUrl.isNotBlank()) require(backendUrl.startsWith("https://") && backendKey.isNotBlank()) {
-            "Pyrogram backend must use HTTPS and include api_key"
-        }
+
         val editor = prefs(context).edit()
             .putBoolean(KEY_AUTO, json.optBoolean("auto_upload", true))
             .putBoolean(KEY_PROTECT, json.optBoolean("protect_content", true))
-        if (botConfigured) editor.putString(KEY_TOKEN, encrypt(token)).putString(KEY_CHANNEL, channel)
-        if (backendConfigured) editor.putString(KEY_BACKEND_URL, encrypt(backendUrl))
-            .putString(KEY_BACKEND_KEY, encrypt(backendKey))
+        if (telethonConfigured) {
+            editor.putString(KEY_API_ID, encrypt(apiId.toString()))
+                .putString(KEY_API_HASH, encrypt(apiHash))
+                .putString(KEY_SESSION, encrypt(session))
+                .putString(KEY_TELETHON_CHANNEL, telethonChannel)
+        }
+        if (botConfigured) editor.putString(KEY_TOKEN, encrypt(token)).putString(KEY_CHANNEL, botChannel)
+        if (backendConfigured) editor.putString(KEY_BACKEND_URL, encrypt(backendUrl)).putString(KEY_BACKEND_KEY, encrypt(backendKey))
         editor.apply()
     }
 
     fun status(context: Context): String {
         val p = prefs(context)
+        val telethonReady = !p.getString(KEY_API_ID, null).isNullOrBlank() &&
+            !p.getString(KEY_API_HASH, null).isNullOrBlank() && !p.getString(KEY_SESSION, null).isNullOrBlank()
         val botReady = !p.getString(KEY_TOKEN, null).isNullOrBlank() && !p.getString(KEY_CHANNEL, null).isNullOrBlank()
-        val pyrogramReady = !p.getString(KEY_BACKEND_URL, null).isNullOrBlank() && !p.getString(KEY_BACKEND_KEY, null).isNullOrBlank()
+        val backendReady = !p.getString(KEY_BACKEND_URL, null).isNullOrBlank()
         return when {
-            !botReady && !pyrogramReady -> "Not configured"
+            !telethonReady && !botReady && !backendReady -> "Not configured"
             !p.getBoolean(KEY_AUTO, true) -> "Configured • automatic upload OFF"
-            botReady && pyrogramReady -> "Bot + Pyrogram backend configured"
-            pyrogramReady -> "Pyrogram backend configured"
+            telethonReady -> "Telethon session configured"
+            backendReady -> "Legacy Pyrogram backend configured"
             else -> "Bot API configured"
         }
+    }
+
+    fun telethonCredentials(context: Context): TelethonCredentials? {
+        val p = prefs(context)
+        if (!p.getBoolean(KEY_AUTO, true)) return null
+        val id = p.getString(KEY_API_ID, null) ?: return null
+        val hash = p.getString(KEY_API_HASH, null) ?: return null
+        val session = p.getString(KEY_SESSION, null) ?: return null
+        val channel = p.getString(KEY_TELETHON_CHANNEL, null) ?: return null
+        return TelethonCredentials(decrypt(id).toInt(), decrypt(hash), decrypt(session), channel)
+    }
+
+    fun clearTelethon(context: Context) {
+        prefs(context).edit().remove(KEY_API_ID).remove(KEY_API_HASH).remove(KEY_SESSION)
+            .remove(KEY_TELETHON_CHANNEL).apply()
     }
 
     fun credentialsForViewing(context: Context): String? {
@@ -132,7 +159,6 @@ object TelegramConfigStore {
         return decrypt(url).trimEnd('/') to decrypt(key)
     }
 }
-
 object TelegramUploadRegistry {
     private const val PREFS = "telegram_uploaded_file_ids"
     fun put(context: Context, filename: String, fileId: String) {
@@ -144,7 +170,7 @@ object TelegramUploadRegistry {
 
 object TelegramRemoteFile {
     fun download(context: Context, fileId: String, originalName: String): File {
-        if (fileId.startsWith("pyrogram:")) {
+        if (fileId.startsWith("telethon:")) {\n            val credentials = TelegramConfigStore.telethonCredentials(context)\n                ?: throw IllegalStateException("Telethon session configuration is missing")\n            val messageId = fileId.removePrefix("telethon:")\n            val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")\n            val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }\n            val output = File(folder, "telegram_view_${System.currentTimeMillis()}_$safeName")\n            return TelethonRuntime.download(context, credentials, messageId, output)\n        }\n        if (fileId.startsWith("pyrogram:")) {
             val backend = TelegramConfigStore.pyrogramBackend(context)
                 ?: throw IllegalStateException("Pyrogram backend configuration is missing")
             val messageId = fileId.removePrefix("pyrogram:")
@@ -228,7 +254,7 @@ class TelegramUploadWorker(
                     Data.Builder().putString("message", "File exceeds the 50 MB Bot API limit. Configure the HTTPS Pyrogram backend for large files.").build()
                 )
             }
-            if (backend == null && credentials == null) return@withContext Result.success()
+            if (telethon == null && backend == null && credentials == null) return@withContext Result.success()
             val protect = credentials?.third ?: true
             val caption = buildString {
                 append("Patient: ").append(inputData.getString("patient_name").orEmpty())
