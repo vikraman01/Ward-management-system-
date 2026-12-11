@@ -55,23 +55,34 @@ object TelethonRuntime {
         output: File
     ): File {
         output.parentFile?.mkdirs()
-        val result = python(context).getModule("telethon_bridge").callAttr(
-            "download",
-            credentials.apiId,
-            credentials.apiHash,
-            credentials.sessionString,
-            credentials.channelId,
-            messageId,
-            output.absolutePath
-        ).toString()
-        val downloaded = File(result)
-        if (!downloaded.exists() || downloaded.length() == 0L) {
-            throw IllegalStateException("Telethon download did not produce a file.")
+        var downloadedFile: File? = null
+        try {
+            val result = python(context).getModule("telethon_bridge").callAttr(
+                "download",
+                credentials.apiId,
+                credentials.apiHash,
+                credentials.sessionString,
+                credentials.channelId,
+                messageId,
+                output.absolutePath
+            ).toString()
+            val downloaded = File(result)
+            downloadedFile = downloaded
+            if (!downloaded.exists() || downloaded.length() == 0L) {
+                throw IllegalStateException("Telethon download did not produce a file.")
+            }
+            if (downloaded.absolutePath != output.absolutePath && !downloaded.renameTo(output)) {
+                downloaded.copyTo(output, overwrite = true)
+                downloaded.delete()
+            }
+            if (!output.exists() || output.length() == 0L) {
+                throw IllegalStateException("Telethon download produced an empty output file.")
+            }
+            return output
+        } catch (e: Exception) {
+            output.delete()
+            downloadedFile?.takeIf { it.absolutePath != output.absolutePath }?.delete()
+            throw e
         }
-        if (downloaded.absolutePath != output.absolutePath && !downloaded.renameTo(output)) {
-            downloaded.copyTo(output, overwrite = true)
-            downloaded.delete()
-        }
-        return output
     }
 }
