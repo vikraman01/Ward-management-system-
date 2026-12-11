@@ -53,6 +53,9 @@ private fun WardApp() {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf(if (sheets.isEmpty()) "Import your ward Excel workbook to get started." else "Local workbook loaded • Offline mode") }
     var telegramStatus by remember { mutableStateOf(TelegramConfigStore.status(context)) }
+    var includePatientDetailsInCaption by remember {
+        mutableStateOf(TelegramConfigStore.includePatientDetailsInCaption(context))
+    }
     val scope = rememberCoroutineScope()
     val workbookSaveMutex = remember { Mutex() }
     val namedPatients = sheets["Ward_Census_Master"] ?: sheets["Patient_Register"]
@@ -120,6 +123,7 @@ private fun WardApp() {
                         } ?: error("Unable to read Telegram JSON configuration")
                     }
                     telegramStatus = TelegramConfigStore.status(context)
+                    includePatientDetailsInCaption = TelegramConfigStore.includePatientDetailsInCaption(context)
                     message = "Telegram session imported and encrypted on this device."
                 } catch (e: Exception) {
                     message = "Telegram configuration import failed: ${e.message ?: "Invalid JSON"}"
@@ -236,6 +240,27 @@ private fun WardApp() {
                         message = "Telethon session removed from this device."
                     }, modifier = Modifier.fillMaxWidth(), enabled = !busy && telegramStatus.contains("Telethon")) {
                         Icon(Icons.Default.Delete, null); Spacer(Modifier.width(8.dp)); Text("Remove Telethon session")
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Include patient details in Telegram captions", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "OFF by default. When enabled, patient name, age, sex, IP number and notes are sent with the media.",
+                                color = Color.Gray,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Switch(
+                            checked = includePatientDetailsInCaption,
+                            onCheckedChange = {
+                                includePatientDetailsInCaption = it
+                                TelegramConfigStore.setIncludePatientDetailsInCaption(context, it)
+                            },
+                            enabled = !busy
+                        )
                     }
                     Text("Single-device mode • No separate upload server. Telethon runs inside the APK.", color = Teal, style = MaterialTheme.typography.labelSmall)
                 }
