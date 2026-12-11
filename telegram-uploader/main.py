@@ -72,14 +72,14 @@ async def upload_document(
         if total == 0:
             raise HTTPException(status_code=400, detail="Empty upload")
         caption = (
-            f"Patient: {patient_name or 'Not recorded'}\\n"
-            f"Age: {patient_age or 'Not recorded'}\\n"
-            f"Sex: {patient_sex or 'Not recorded'}\\n"
-            f"IP No: {patient_ip or 'Not recorded'}\\n"
-            f"Date: {study_date}\\nStudy: {view}"
+            f"Patient: {patient_name or 'Not recorded'}\n"
+            f"Age: {patient_age or 'Not recorded'}\n"
+            f"Sex: {patient_sex or 'Not recorded'}\n"
+            f"IP No: {patient_ip or 'Not recorded'}\n"
+            f"Date: {study_date}\nStudy: {view}"
         )
         if notes.strip():
-            caption += f"\\nNotes: {notes.strip()}"
+            caption += f"\nNotes: {notes.strip()}"
         message = await client.send_document(
             chat_id=config["channel_id"],
             document=temp_path,
