@@ -247,11 +247,12 @@ class TelegramUploadWorker(
         try {
             val file = File(inputData.getString(KEY_PATH).orEmpty())
             if (!file.exists() || !file.isFile) return@withContext Result.failure()
+            val telethon = TelegramConfigStore.telethonCredentials(applicationContext)
             val backend = TelegramConfigStore.pyrogramBackend(applicationContext)
             val credentials = TelegramConfigStore.credentials(applicationContext)
-            if (file.length() > BOT_API_MAX_BYTES && backend == null) {
+            if (file.length() > BOT_API_MAX_BYTES && telethon == null && backend == null) {
                 return@withContext Result.failure(
-                    Data.Builder().putString("message", "File exceeds the 50 MB Bot API limit. Configure the HTTPS Pyrogram backend for large files.").build()
+                    Data.Builder().putString("message", "File exceeds the 50 MB hosted Bot API limit. Import a Telethon session or configure the legacy upload backend.").build()
                 )
             }
             if (telethon == null && backend == null && credentials == null) return@withContext Result.success()
@@ -265,7 +266,9 @@ class TelegramUploadWorker(
                 append("\nStudy: ").append(inputData.getString("view").orEmpty())
                 inputData.getString("notes")?.takeIf { it.isNotBlank() }?.let { append("\nNotes: ").append(it) }
             }
-            val telegramFileId = if (file.length() > BOT_API_MAX_BYTES) {
+            val telegramFileId = if (telethon != null) {
+                "telethon:" + TelethonRuntime.upload(applicationContext, telethon, file, caption)
+            } else if (file.length() > BOT_API_MAX_BYTES) {
                 uploadViaPyrogram(file, backend!!, protect, caption)
             } else if (credentials != null) {
                 upload(file, credentials.first, credentials.second, protect, caption)
