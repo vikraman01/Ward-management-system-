@@ -34,6 +34,7 @@ object TelegramConfigStore {
     private const val KEY_CHANNEL = "channel_id"
     private const val KEY_AUTO = "auto_upload"
     private const val KEY_PROTECT = "protect_content"
+    private const val KEY_INCLUDE_DETAILS = "include_patient_details_in_caption"
     private const val KEY_API_ID = "encrypted_telethon_api_id"
     private const val KEY_API_HASH = "encrypted_telethon_api_hash"
     private const val KEY_SESSION = "encrypted_telethon_session"
@@ -101,6 +102,7 @@ object TelegramConfigStore {
         val editor = prefs(context).edit()
             .putBoolean(KEY_AUTO, json.optBoolean("auto_upload", true))
             .putBoolean(KEY_PROTECT, json.optBoolean("protect_content", true))
+            .putBoolean(KEY_INCLUDE_DETAILS, json.optBoolean("include_patient_details_in_caption", false))
         if (telethonConfigured) {
             editor.putString(KEY_API_ID, encrypt(apiId.toString()))
                 .putString(KEY_API_HASH, encrypt(apiHash))
@@ -144,6 +146,13 @@ object TelegramConfigStore {
     fun clearTelethon(context: Context) {
         prefs(context).edit().remove(KEY_API_ID).remove(KEY_API_HASH).remove(KEY_SESSION)
             .remove(KEY_TELETHON_CHANNEL).apply()
+    }
+
+    fun includePatientDetailsInCaption(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_INCLUDE_DETAILS, false)
+
+    fun setIncludePatientDetailsInCaption(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_INCLUDE_DETAILS, enabled).apply()
     }
 
     fun isAutoUploadReady(context: Context): Boolean {
@@ -363,25 +372,30 @@ class TelegramUploadWorker(
             }
             if (telethon == null && backend == null && credentials == null) return@withContext Result.success()
             val protect = credentials?.third ?: true
+            val includeDetails = TelegramConfigStore.includePatientDetailsInCaption(applicationContext)
             val caption = buildString {
-                append("Patient: ").append(inputData.getString("patient_name").orEmpty())
-                append("\nAge: ").append(inputData.getString("patient_age").orEmpty().ifBlank { "Not recorded" })
-                append("\nSex: ").append(inputData.getString("patient_sex").orEmpty().ifBlank { "Not recorded" })
-                append("\nIP No: ").append(inputData.getString("patient_ip").orEmpty().ifBlank { "Not recorded" })
+                if (includeDetails) {
+                    append("Patient: ").append(inputData.getString("patient_name").orEmpty())
+                    append("\nAge: ").append(inputData.getString("patient_age").orEmpty().ifBlank { "Not recorded" })
+                    append("\nSex: ").append(inputData.getString("patient_sex").orEmpty().ifBlank { "Not recorded" })
+                    append("\nIP No: ").append(inputData.getString("patient_ip").orEmpty().ifBlank { "Not recorded" })
+                    inputData.getString("notes")?.takeIf { it.isNotBlank() }?.let { append("\nNotes: ").append(it) }
+                } else {
+                    append("Ward Manager imaging backup")
+                }
                 append("\nDate: ").append(inputData.getString("study_date").orEmpty())
                 append("\nStudy: ").append(inputData.getString("view").orEmpty())
-                inputData.getString("notes")?.takeIf { it.isNotBlank() }?.let { append("\nNotes: ").append(it) }
             }
             val recordId = inputData.getString(KEY_RECORD_ID).orEmpty().ifBlank { file.name }
             val safeCaption = if (caption.length > 1024) caption.take(1021) + "…" else caption
             val telegramFileId = if (telethon != null) {
                 "telethon:" + TelethonRuntime.upload(applicationContext, telethon, file, safeCaption)
             } else if (file.length() > BOT_API_MAX_BYTES) {
-                uploadViaPyrogram(file, backend!!, protect, safeCaption)
+                uploadViaPyrogram(file, backend!!, protect, safeCaption, includeDetails)
             } else if (credentials != null) {
                 upload(file, credentials.first, credentials.second, protect, safeCaption)
             } else {
-                uploadViaPyrogram(file, backend!!, protect, safeCaption)
+                uploadViaPyrogram(file, backend!!, protect, safeCaption, includeDetails)
             }
             TelegramUploadRegistry.put(applicationContext, recordId, file.name, telegramFileId)
             Result.success()
@@ -393,7 +407,13 @@ class TelegramUploadWorker(
         }
     }
 
-    private fun uploadViaPyrogram(file: File, backend: Pair<String, String>, protect: Boolean, caption: String): String {
+    private fun uploadViaPyrogram(
+        file: File,
+        backend: Pair<String, String>,
+        protect: Boolean,
+        caption: String,
+        includePatientDetails: Boolean
+    ): String {
         val boundary = "WardManagerPyrogram${System.currentTimeMillis()}"
         val connection = (URL("${backend.first}/upload").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -411,13 +431,13 @@ class TelegramUploadWorker(
                 out.write(value.toByteArray(Charsets.UTF_8))
                 out.writeBytes("\r\n")
             }
-            field("patient_name", inputData.getString("patient_name").orEmpty())
-            field("patient_age", inputData.getString("patient_age").orEmpty())
-            field("patient_sex", inputData.getString("patient_sex").orEmpty())
-            field("patient_ip", inputData.getString("patient_ip").orEmpty())
+            field("patient_name", if (includePatientDetails) inputData.getString("patient_name").orEmpty() else "")
+            field("patient_age", if (includePatientDetails) inputData.getString("patient_age").orEmpty() else "")
+            field("patient_sex", if (includePatientDetails) inputData.getString("patient_sex").orEmpty() else "")
+            field("patient_ip", if (includePatientDetails) inputData.getString("patient_ip").orEmpty() else "")
             field("study_date", inputData.getString("study_date").orEmpty())
             field("view", inputData.getString("view").orEmpty())
-            field("notes", inputData.getString("notes").orEmpty())
+            field("notes", if (includePatientDetails) inputData.getString("notes").orEmpty() else "")
             field("protect_content", protect.toString())
             out.writeBytes("--$boundary\r\n")
             out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"${file.name}\"\r\n")
