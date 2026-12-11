@@ -59,13 +59,52 @@ GitHub Actions builds a debug APK on changes under `android/`.
 - Use synthetic data for testing until access controls, encryption, audit logging, backup and clinical validation are completed. Do not treat this initial build as a production clinical record system.
 
 
-## Large CXR / CT uploads with Pyrogram
+## Telegram media backup with Telethon
 
-The X-ray archive can route files larger than 50 MB through the optional Python service in `../telegram-uploader/`. Smaller files continue to use the existing Telegram Bot API when bot credentials are configured.
+Ward Manager can run Telethon directly inside the Android APK using Chaquopy. No separate upload server is required.
 
-1. Deploy the Pyrogram uploader behind HTTPS. Follow `telegram-uploader/README.md`.
-2. Keep the Pyrogram `session_string`, API hash and channel credentials in the backend's private `telegram-uploader/config.json`; never place them in the APK or commit them.
-3. Import a Telegram config JSON into the app containing the existing Bot API fields (if used) and a `pyrogram_backend` object with `base_url` and `api_key`.
-4. The app encrypts the backend URL and API key using Android Keystore. Pyrogram message references are stored in the local archive and are downloaded through the authenticated backend.
+### Import configuration
 
-The service must be deployed and configured before large-file uploads can work. Do not use real patient identifiers or clinical images until institutional approval and a security review are complete.
+Create a private JSON file with this structure (replace all example values):
+
+```json
+{
+  "api_id": 12345678,
+  "api_hash": "32_CHARACTER_API_HASH",
+  "session_string": "YOUR_TELETHON_STRING_SESSION",
+  "channel_id": -1001234567890,
+  "auto_upload": true,
+  "protect_content": true
+}
+```
+
+- Generate API credentials from [my.telegram.org](https://my.telegram.org).
+- Generate a Telethon StringSession using a trusted environment. Treat it like a password: it grants access to the Telegram account.
+- Add the Telegram account to the private channel and grant it permission to post.
+- Open Ward Manager → Settings → Import Telethon JSON.
+- Use **Test Telegram connection** to verify the session and channel access.
+
+The app encrypts the API ID, API hash and StringSession using AES-GCM with an Android Keystore key. The selected JSON is read in memory and is not copied into app-private storage. Remove the source JSON from shared storage after import.
+
+### Implementation
+
+- Telethon 1.45.0 runs in the APK through Chaquopy 17.2.0 (Python 3.11).
+- Kotlin WorkManager schedules uploads and retries transient failures.
+- Telegram message IDs are stored as `telethon:<message_id>` in the local archive registry.
+- Downloads retrieve the corresponding message from the configured channel.
+- The implementation uses Telethon StringSession, not a plaintext SQLite session file.
+- Python is restricted to the `arm64-v8a` and `x86_64` ABIs to keep the APK focused on current phones and emulators.
+
+### Important limitations and security
+
+- Telethon runs as a logged-in Telegram user, not as a bot. It can access anything that account can access. Use a dedicated Telegram account with access only to the intended private archive channel.
+- Telegram account API credentials and StringSession are highly sensitive. Never commit real credentials or session strings to GitHub, send them in chat, or include them in logs.
+- Telegram's content-protection setting is not currently applied to Telethon uploads; do not assume uploaded media is protected against forwarding or saving.
+- Upload limits and rate limits are determined by Telegram and the account/client environment. Very large video uploads must be tested on the target device and network.
+- WorkManager retries uploads, but Android may defer background work under battery/network restrictions. Keep the original local file until the app confirms upload success.
+- This integration has not been tested against a real Telegram account in CI. The GitHub build can verify compilation and packaging, not live authentication or media transfer.
+- Do not use identifiable patient images or records until institutional approval, access controls, retention rules and a privacy/security review are in place.
+
+### Build
+
+Chaquopy requires Gradle plugin repositories and an Android Gradle Plugin version supported by the selected Chaquopy release. The current project uses Chaquopy 17.2.0 and Python 3.11. Build from the `android/` directory with JDK 17.
