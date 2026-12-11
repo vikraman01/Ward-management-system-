@@ -280,7 +280,7 @@ object WardXlsx {
     }
 
     private fun normalizeSheetPath(target: String): String {
-        val normalized = target.replace('\\\\', '/')
+        val normalized = target.replace('\\', '/')
         val rooted = normalized.startsWith("/")
         val rootedPath = when {
             rooted -> normalized.removePrefix("/")
