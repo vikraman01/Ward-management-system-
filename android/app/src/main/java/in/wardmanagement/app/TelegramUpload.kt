@@ -2,6 +2,7 @@ package com.wardmanagement.app
 
 import android.content.Context
 import android.util.Base64
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
@@ -12,6 +13,7 @@ import androidx.work.WorkerParameters
 import androidx.work.ExistingWorkPolicy
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -20,6 +22,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.spec.GCMParameterSpec
@@ -116,16 +119,20 @@ object TelegramConfigStore {
         val backendReady = !p.getString(KEY_BACKEND_URL, null).isNullOrBlank()
         return when {
             !telethonReady && !botReady && !backendReady -> "Not configured"
-            !p.getBoolean(KEY_AUTO, true) -> "Configured • automatic upload OFF"
+            !p.getBoolean(KEY_AUTO, true) -> when {
+                telethonReady -> "Telethon configured • automatic upload OFF"
+                backendReady -> "Pyrogram backend configured • automatic upload OFF"
+                else -> "Bot API configured • automatic upload OFF"
+            }
             telethonReady -> "Telethon session configured"
             backendReady -> "Legacy Pyrogram backend configured"
             else -> "Bot API configured"
         }
     }
 
-    fun telethonCredentials(context: Context): TelethonCredentials? {
+    fun telethonCredentials(context: Context, requireAutoUpload: Boolean = true): TelethonCredentials? {
         val p = prefs(context)
-        if (!p.getBoolean(KEY_AUTO, true)) return null
+        if (requireAutoUpload && !p.getBoolean(KEY_AUTO, true)) return null
         val id = p.getString(KEY_API_ID, null) ?: return null
         val hash = p.getString(KEY_API_HASH, null) ?: return null
         val session = p.getString(KEY_SESSION, null) ?: return null
@@ -136,6 +143,20 @@ object TelegramConfigStore {
     fun clearTelethon(context: Context) {
         prefs(context).edit().remove(KEY_API_ID).remove(KEY_API_HASH).remove(KEY_SESSION)
             .remove(KEY_TELETHON_CHANNEL).apply()
+    }
+
+    fun isAutoUploadReady(context: Context): Boolean {
+        val p = prefs(context)
+        if (!p.getBoolean(KEY_AUTO, true)) return false
+        val telethonReady = !p.getString(KEY_API_ID, null).isNullOrBlank() &&
+            !p.getString(KEY_API_HASH, null).isNullOrBlank() &&
+            !p.getString(KEY_SESSION, null).isNullOrBlank() &&
+            !p.getString(KEY_TELETHON_CHANNEL, null).isNullOrBlank()
+        val botReady = !p.getString(KEY_TOKEN, null).isNullOrBlank() &&
+            !p.getString(KEY_CHANNEL, null).isNullOrBlank()
+        val backendReady = !p.getString(KEY_BACKEND_URL, null).isNullOrBlank() &&
+            !p.getString(KEY_BACKEND_KEY, null).isNullOrBlank()
+        return telethonReady || botReady || backendReady
     }
 
     fun credentialsForViewing(context: Context): String? {
@@ -161,17 +182,36 @@ object TelegramConfigStore {
 }
 object TelegramUploadRegistry {
     private const val PREFS = "telegram_uploaded_file_ids"
-    fun put(context: Context, filename: String, fileId: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(filename, fileId).apply()
+    private fun preferences(context: Context) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    // Stable archive IDs prevent two records with the same filename sharing a remote reference.
+    // Filename fallback preserves compatibility with archives created by earlier app versions.
+    fun put(context: Context, recordId: String, filename: String, fileId: String) {
+        require(recordId.isNotBlank()) { "Archive record ID is missing" }
+        preferences(context).edit().putString("record:$recordId", fileId).apply()
     }
+
+    fun put(context: Context, filename: String, fileId: String) {
+        preferences(context).edit().putString(filename, fileId).apply()
+    }
+
+    fun get(context: Context, recordId: String, filename: String): String =
+        preferences(context).getString("record:$recordId", null)
+            ?: preferences(context).getString(filename, "").orEmpty()
+
     fun get(context: Context, filename: String): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(filename, "").orEmpty()
+        preferences(context).getString(filename, "").orEmpty()
+
+    fun remove(context: Context, recordId: String) {
+        preferences(context).edit().remove("record:$recordId").apply()
+    }
 }
 
 object TelegramRemoteFile {
     fun download(context: Context, fileId: String, originalName: String): File {
         if (fileId.startsWith("telethon:")) {
-            val credentials = TelegramConfigStore.telethonCredentials(context)
+            val credentials = TelegramConfigStore.telethonCredentials(context, requireAutoUpload = false)
                 ?: throw IllegalStateException("Telethon session configuration is missing")
             val messageId = fileId.removePrefix("telethon:")
             val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -180,7 +220,7 @@ object TelegramRemoteFile {
             return TelethonRuntime.download(context, credentials, messageId, output)
         }
         if (fileId.startsWith("pyrogram:")) {
-            val backend = TelegramConfigStore.pyrogramBackend(context)
+            val backend = TelegramConfigStore.pyrogramBackend(context, requireAutoUpload = false)
                 ?: throw IllegalStateException("Pyrogram backend configuration is missing")
             val messageId = fileId.removePrefix("pyrogram:")
             val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -228,19 +268,33 @@ object TelegramRemoteFile {
 }
 
 object TelegramUploadQueue {
-    fun enqueue(context: Context, file: File, patientName: String, age: String, sex: String, ip: String, date: String, view: String, notes: String) {
-        if (!file.exists() || !file.isFile) return
+    fun enqueue(
+        context: Context,
+        file: File,
+        patientName: String,
+        age: String,
+        sex: String,
+        ip: String,
+        date: String,
+        view: String,
+        notes: String,
+        recordId: String = file.name
+    ) {
+        if (!file.exists() || !file.isFile || recordId.isBlank()) return
         val request = OneTimeWorkRequestBuilder<TelegramUploadWorker>()
             .setInputData(Data.Builder()
                 .putString(TelegramUploadWorker.KEY_PATH, file.absolutePath)
+                .putString(TelegramUploadWorker.KEY_RECORD_ID, recordId)
                 .putString("patient_name", patientName).putString("patient_age", age)
                 .putString("patient_sex", sex).putString("patient_ip", ip)
                 .putString("study_date", date).putString("view", view).putString("notes", notes).build())
             .setConstraints(
                 Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-            ).build()
+            )
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
-            "telegram_upload_${file.name}",
+            "telegram_upload_$recordId",
             ExistingWorkPolicy.KEEP,
             request
         )
@@ -275,17 +329,21 @@ class TelegramUploadWorker(
                 append("\nStudy: ").append(inputData.getString("view").orEmpty())
                 inputData.getString("notes")?.takeIf { it.isNotBlank() }?.let { append("\nNotes: ").append(it) }
             }
+            val recordId = inputData.getString(KEY_RECORD_ID).orEmpty().ifBlank { file.name }
+            val safeCaption = if (caption.length > 1024) caption.take(1021) + "…" else caption
             val telegramFileId = if (telethon != null) {
-                "telethon:" + TelethonRuntime.upload(applicationContext, telethon, file, caption)
+                "telethon:" + TelethonRuntime.upload(applicationContext, telethon, file, safeCaption)
             } else if (file.length() > BOT_API_MAX_BYTES) {
-                uploadViaPyrogram(file, backend!!, protect, caption)
+                uploadViaPyrogram(file, backend!!, protect, safeCaption)
             } else if (credentials != null) {
-                upload(file, credentials.first, credentials.second, protect, caption)
+                upload(file, credentials.first, credentials.second, protect, safeCaption)
             } else {
-                uploadViaPyrogram(file, backend!!, protect, caption)
+                uploadViaPyrogram(file, backend!!, protect, safeCaption)
             }
-            TelegramUploadRegistry.put(applicationContext, file.name, telegramFileId)
+            TelegramUploadRegistry.put(applicationContext, recordId, file.name, telegramFileId)
             Result.success()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             if (runAttemptCount < 5) Result.retry()
             else Result.failure(Data.Builder().putString("message", e.message ?: "Telegram upload failed").build())
@@ -379,6 +437,7 @@ class TelegramUploadWorker(
 
     companion object {
         const val KEY_PATH = "file_path"
+        const val KEY_RECORD_ID = "record_id"
         private const val BOT_API_MAX_BYTES = 50L * 1024L * 1024L
     }
 }
