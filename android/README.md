@@ -57,3 +57,15 @@ GitHub Actions builds a debug APK on changes under `android/`.
 - Export the workbook regularly and back up X-ray images separately; the workbook export does not include X-ray image files.
 - The current screens are primarily read-focused. Full patient CRUD, admission/discharge workflows, investigation status editing, audit history, encrypted backup/restore and in-app report generation remain follow-up implementation work.
 - Use synthetic data for testing until access controls, encryption, audit logging, backup and clinical validation are completed. Do not treat this initial build as a production clinical record system.
+
+
+## Large CXR / CT uploads with Pyrogram
+
+The X-ray archive can route files larger than 50 MB through the optional Python service in `../telegram-uploader/`. Smaller files continue to use the existing Telegram Bot API when bot credentials are configured.
+
+1. Deploy the Pyrogram uploader behind HTTPS. Follow `telegram-uploader/README.md`.
+2. Keep the Pyrogram `session_string`, API hash and channel credentials in the backend's private `telegram-uploader/config.json`; never place them in the APK or commit them.
+3. Import a Telegram config JSON into the app containing the existing Bot API fields (if used) and a `pyrogram_backend` object with `base_url` and `api_key`.
+4. The app encrypts the backend URL and API key using Android Keystore. Pyrogram message references are stored in the local archive and are downloaded through the authenticated backend.
+
+The service must be deployed and configured before large-file uploads can work. Do not use real patient identifiers or clinical images until institutional approval and a security review are complete.
