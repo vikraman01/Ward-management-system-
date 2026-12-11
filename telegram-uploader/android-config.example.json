@@ -1,0 +1,10 @@
+{
+  "bot_token": "YOUR_BOT_TOKEN",
+  "channel_id": "-1001234567890",
+  "auto_upload": true,
+  "protect_content": true,
+  "pyrogram_backend": {
+    "base_url": "https://YOUR-UPLOADER-HOST",
+    "api_key": "SAME_LONG_RANDOM_ACCESS_KEY"
+  }
+}
