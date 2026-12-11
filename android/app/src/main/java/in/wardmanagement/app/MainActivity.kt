@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private val Navy = Color(0xFF12304A)
 private val Teal = Color(0xFF087E8B)
@@ -52,6 +54,7 @@ private fun WardApp() {
     var message by remember { mutableStateOf(if (sheets.isEmpty()) "Import your ward Excel workbook to get started." else "Local workbook loaded • Offline mode") }
     var telegramStatus by remember { mutableStateOf(TelegramConfigStore.status(context)) }
     val scope = rememberCoroutineScope()
+    val workbookSaveMutex = remember { Mutex() }
     val namedPatients = sheets["Ward_Census_Master"] ?: sheets["Patient_Register"]
     val detectedPatients = sheets.entries
         .filter { (_, rows) -> rows.isNotEmpty() }
@@ -72,8 +75,17 @@ private fun WardApp() {
         val updated = sheets.toMutableMap()
         updated[sheetName] = rows
         sheets = updated
-        scope.launch(Dispatchers.IO) { store.save(updated) }
-        message = "Changes saved locally • Offline mode"
+        message = "Saving changes locally…"
+        scope.launch {
+            try {
+                workbookSaveMutex.withLock {
+                    withContext(Dispatchers.IO) { store.save(updated) }
+                }
+                message = "Changes saved locally • Offline mode"
+            } catch (e: Exception) {
+                message = "Local save failed: ${e.message ?: "Storage error"}"
+            }
+        }
     }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -85,7 +97,9 @@ private fun WardApp() {
                         context.contentResolver.openInputStream(uri)?.use { WardXlsx.read(it) }
                             ?: error("Unable to open the selected workbook")
                     }
-                    withContext(Dispatchers.IO) { store.save(imported) }
+                    workbookSaveMutex.withLock {
+                        withContext(Dispatchers.IO) { store.save(imported) }
+                    }
                     sheets = imported
                     message = "Imported ${imported.size} worksheet(s) • Saved locally"
                 } catch (e: Exception) {
