@@ -75,7 +75,6 @@ private class LocalXrayStore(private val context: Context) {
     private val atomicIndex = AtomicFile(index)
 
     fun all(): List<LocalXray> {
-        if (!index.exists()) return emptyList()
         return try {
             val array = atomicIndex.openRead().bufferedReader(Charsets.UTF_8).use { JSONArray(it.readText()) }
             (0 until array.length()).mapNotNull { i ->
