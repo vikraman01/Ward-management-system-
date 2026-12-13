@@ -1,0 +1,7 @@
+{
+  "bot_token": "123456789:REPLACE_WITH_YOUR_BOT_TOKEN",
+  "bot_channel_id": "-1001234567890",
+  "auto_upload": true,
+  "protect_content": true,
+  "include_patient_details_in_caption": false
+}
