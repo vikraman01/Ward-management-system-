@@ -18,7 +18,7 @@ Native Android application (Kotlin + Jetpack Compose) for a **single-device, off
 - Investigation tracker with search and status display
 - Current census view
 - Ward distribution report view
-- Patient-linked X-ray archive: import images from Android picker, store private local copies, record date/view/notes, browse serial studies chronologically, preview and delete
+- Patient-linked X-ray archive: import images/videos from Android picker, store private local copies, record date/view/notes, browse serial studies chronologically, preview media from the device or Telegram, and manage local/remote copies. Archive action buttons use a narrow-screen layout and remote downloads show progress and actionable errors.
 - Excel import and export through Android's system document picker
 - Persistent local workbook data between app launches
 
