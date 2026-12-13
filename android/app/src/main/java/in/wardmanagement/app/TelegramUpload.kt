@@ -78,18 +78,38 @@ object TelegramConfigStore {
         val apiHash = telethon.optString("api_hash").trim()
         val session = telethon.optString("session_string").trim()
         val telethonChannel = telethon.optString("channel_id").trim()
+        val hasAnyTelethonField = apiId != 0 || apiHash.isNotBlank() || session.isNotBlank() || telethonChannel.isNotBlank()
         val telethonConfigured = apiId > 0 && apiHash.isNotBlank() && session.isNotBlank() && telethonChannel.isNotBlank()
+        require(!hasAnyTelethonField || telethonConfigured) {
+            "Telethon configuration is incomplete. Provide api_id, api_hash, session_string and channel_id together."
+        }
 
         val token = json.optString("bot_token").trim()
         val botChannel = json.optString("bot_channel_id", json.optString("channel_id")).trim()
+        val hasAnyBotField = token.isNotBlank() || json.has("bot_channel_id") && botChannel.isNotBlank()
         val botConfigured = token.isNotBlank() && botChannel.isNotBlank()
+        require(!hasAnyBotField || botConfigured) {
+            "Bot API configuration requires both bot_token and bot_channel_id."
+        }
+
         val backend = json.optJSONObject("pyrogram_backend")
         val backendUrl = backend?.optString("base_url").orEmpty().trim().trimEnd('/')
         val backendKey = backend?.optString("api_key").orEmpty().trim()
-        val backendConfigured = backendUrl.startsWith("https://") && backendKey.isNotBlank()
+        val hasAnyBackendField = backend != null && (backend.has("base_url") || backend.has("api_key"))
+        val backendConfigured = backendUrl.isNotBlank() && backendKey.isNotBlank()
+        require(!hasAnyBackendField || backendConfigured) {
+            "Pyrogram backend configuration requires both base_url and api_key."
+        }
+        if (backendConfigured) {
+            val parsed = runCatching { java.net.URI(backendUrl) }.getOrNull()
+            require(parsed?.scheme.equals("https", true) && !parsed?.host.isNullOrBlank() &&
+                parsed?.userInfo == null && parsed?.query == null && parsed?.fragment == null) {
+                "Pyrogram backend URL must be a valid HTTPS URL without embedded credentials, query or fragment."
+            }
+        }
 
         require(telethonConfigured || botConfigured || backendConfigured) {
-            "JSON must contain Telethon api_id, api_hash, session_string and channel_id."
+            "JSON must contain a complete Telethon, Bot API or Pyrogram backend configuration."
         }
         if (telethonConfigured) {
             require(apiHash.matches(Regex("[A-Fa-f0-9]{32}"))) { "Telethon api_hash must be a 32-character hexadecimal value." }
@@ -99,7 +119,12 @@ object TelegramConfigStore {
             "Invalid Telegram bot token in configuration"
         }
 
+        // Import replaces the active Telegram configuration instead of silently
+        // retaining old credentials for a different channel/account.
         val editor = prefs(context).edit()
+            .remove(KEY_API_ID).remove(KEY_API_HASH).remove(KEY_SESSION).remove(KEY_TELETHON_CHANNEL)
+            .remove(KEY_TOKEN).remove(KEY_CHANNEL)
+            .remove(KEY_BACKEND_URL).remove(KEY_BACKEND_KEY)
             .putBoolean(KEY_AUTO, json.optBoolean("auto_upload", true))
             .putBoolean(KEY_PROTECT, json.optBoolean("protect_content", true))
             .putBoolean(KEY_INCLUDE_DETAILS, json.optBoolean("include_patient_details_in_caption", false))
@@ -119,7 +144,8 @@ object TelegramConfigStore {
         val telethonReady = !p.getString(KEY_API_ID, null).isNullOrBlank() &&
             !p.getString(KEY_API_HASH, null).isNullOrBlank() && !p.getString(KEY_SESSION, null).isNullOrBlank()
         val botReady = !p.getString(KEY_TOKEN, null).isNullOrBlank() && !p.getString(KEY_CHANNEL, null).isNullOrBlank()
-        val backendReady = !p.getString(KEY_BACKEND_URL, null).isNullOrBlank()
+        val backendReady = !p.getString(KEY_BACKEND_URL, null).isNullOrBlank() &&
+            !p.getString(KEY_BACKEND_KEY, null).isNullOrBlank()
         return when {
             !telethonReady && !botReady && !backendReady -> "Not configured"
             !p.getBoolean(KEY_AUTO, true) -> when {
