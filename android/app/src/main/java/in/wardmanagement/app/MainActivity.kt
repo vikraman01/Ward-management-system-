@@ -47,11 +47,15 @@ private enum class Tab(val label: String) { HOME("Home"), PATIENTS("Patients"), 
 private fun WardApp() {
     val context = LocalContext.current
     val store = remember { WardLocalStore(context) }
-    var sheets by remember { mutableStateOf(store.load()) }
+    val initialLoad = remember { runCatching { store.load() } }
+    var sheets by remember { mutableStateOf<WardSheets>(initialLoad.getOrElse { emptyMap() }) }
+    var loadError by remember { mutableStateOf(initialLoad.exceptionOrNull()?.message) }
     var tab by remember { mutableStateOf(Tab.HOME) }
     var config by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf(if (sheets.isEmpty()) "Import your ward Excel workbook to get started." else "Local workbook loaded • Offline mode") }
+    var message by remember {
+        mutableStateOf(loadError ?: if (sheets.isEmpty()) "Import your ward Excel workbook to get started." else "Local workbook loaded • Offline mode")
+    }
     var telegramStatus by remember { mutableStateOf(TelegramConfigStore.status(context)) }
     var includePatientDetailsInCaption by remember {
         mutableStateOf(TelegramConfigStore.includePatientDetailsInCaption(context))
@@ -81,6 +85,10 @@ private fun WardApp() {
     val census = sheets["Ward_Census_Master"] ?: patients
 
     fun persistSheet(sheetName: String, rows: List<Map<String, String>>) {
+        if (loadError != null) {
+            message = "Import a valid workbook before editing; the unreadable original file has not been overwritten."
+            return
+        }
         val updated = sheets.toMutableMap()
         updated[sheetName] = rows
         sheets = updated
@@ -113,6 +121,7 @@ private fun WardApp() {
                         withContext(Dispatchers.IO) { store.save(imported) }
                     }
                     sheets = imported
+                    loadError = null
                     message = "Imported ${imported.size} worksheet(s) • Saved locally"
                 } catch (e: Exception) {
                     message = "Import failed: ${e.message ?: "Invalid workbook"}"
@@ -204,6 +213,22 @@ private fun WardApp() {
         }
     }
 
+    if (loadError != null) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Local workbook needs recovery") },
+            text = { Text(loadError ?: "The saved workbook could not be read. Import a valid Excel backup. The original local data file will not be overwritten until the import succeeds.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    importLauncher.launch(arrayOf(
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        "application/vnd.ms-excel"
+                    ))
+                }, enabled = !busy) { Text("Choose recovery workbook") }
+            }
+        )
+    }
+
     if (config) {
         AlertDialog(
             onDismissRequest = { config = false },
@@ -215,7 +240,7 @@ private fun WardApp() {
                     OutlinedButton(onClick = { config = false; importLauncher.launch(arrayOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel")) }, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
                         Icon(Icons.Default.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("Import Excel workbook")
                     }
-                    OutlinedButton(onClick = { config = false; if (sheets.isNotEmpty()) exportLauncher.launch("Ward_Manager_Backup.xlsx") }, modifier = Modifier.fillMaxWidth(), enabled = !busy && sheets.isNotEmpty()) {
+                    OutlinedButton(onClick = { config = false; if (sheets.isNotEmpty() && loadError == null) exportLauncher.launch("Ward_Manager_Backup.xlsx") }, modifier = Modifier.fillMaxWidth(), enabled = !busy && sheets.isNotEmpty() && loadError == null) {
                         Icon(Icons.Default.FileDownload, null); Spacer(Modifier.width(8.dp)); Text("Export Excel workbook")
                     }
                     HorizontalDivider()
