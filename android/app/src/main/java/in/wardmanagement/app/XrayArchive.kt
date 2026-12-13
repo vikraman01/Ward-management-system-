@@ -205,7 +205,7 @@ private class LocalXrayStore(private val context: Context) {
             put("exportedAt", System.currentTimeMillis())
             put("records", JSONArray().apply {
                 all().forEach { item ->
-                    val localExists = item.filePath.isNotBlank() && File(item.filePath).exists()
+                    val localExists = item.filePath.isNotBlank() && File(item.filePath).isFile && File(item.filePath).length() > 0L
                     put(JSONObject().apply {
                         put("id", item.id); put("patientKey", item.patientKey)
                         put("patientName", item.patientName); put("ipNumber", item.ipNumber)
@@ -269,7 +269,7 @@ private class LocalXrayStore(private val context: Context) {
             writer.write("record_id,patient_name,age,sex,ip_number,date,view,notes,media_type,filename,local_available,telegram_uploaded,telegram_file_id,saved_at")
             writer.newLine()
             all().forEach { item ->
-                val local = item.filePath.isNotBlank() && File(item.filePath).exists()
+                val local = item.filePath.isNotBlank() && File(item.filePath).isFile && File(item.filePath).length() > 0L
                 val telegramId = TelegramUploadRegistry.get(context, item.id, item.filename)
                 val values = listOf(item.id,item.patientName,item.patientAge,item.patientSex,item.ipNumber,item.dateTaken,item.view,item.notes,item.mediaType,item.filename,local.toString(),telegramId.isNotBlank().toString(),telegramId,item.savedAt.toString())
                 writer.write(values.joinToString(",") { cell(it) })
@@ -284,8 +284,9 @@ private class LocalXrayStore(private val context: Context) {
             val usedEntryNames = mutableSetOf<String>()
             selected.forEach { item ->
                 val file = item.filePath.takeIf { it.isNotBlank() }?.let(::File)
-                val localAvailable = file?.isFile == true
-                val archiveBase = "files/${item.id.replace(Regex("[^A-Za-z0-9._-]"), "_")}.${file?.extension.orEmpty()}"
+                val localAvailable = file?.isFile == true && file.length() > 0L
+                val safeId = item.id.replace(Regex("[^A-Za-z0-9._-]"), "_").replace("..", "_").take(128).ifBlank { "record" }
+                val archiveBase = "files/$safeId.${file?.extension.orEmpty()}"
                 var entryName = if (localAvailable) archiveBase else ""
                 var suffix = 2
                 while (entryName.isNotBlank() && !usedEntryNames.add(entryName)) {
@@ -678,7 +679,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
 
     val patientOptions = patientRows.distinctBy { patientKey(it) }.sortedBy { patientName(it) }
     val registryVersion = registryRevision
-    val localRecords = remember(records) { records.filter { it.filePath.isNotBlank() && File(it.filePath).exists() } }
+    val localRecords = remember(records) { records.filter { it.filePath.isNotBlank() && File(it.filePath).isFile && File(it.filePath).length() > 0L } }
     val telegramBackedRecords = remember(records, registryVersion) {
         records.filter { TelegramUploadRegistry.get(context, it.id, it.filename).isNotBlank() }
     }
@@ -892,7 +893,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
         items(filtered, key = { it.id }) { x ->
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                    val localAvailable = x.filePath.isNotBlank() && File(x.filePath).exists()
+                    val localAvailable = x.filePath.isNotBlank() && File(x.filePath).isFile && File(x.filePath).length() > 0L
                     if (!localAvailable) {
                         Box(
                             Modifier.fillMaxWidth().height(150.dp).background(Color(0xFFEAF1F6), RoundedCornerShape(12.dp)),
