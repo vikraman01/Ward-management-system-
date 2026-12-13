@@ -85,6 +85,10 @@ object WardXlsx {
     private const val MAX_XLSX_ENTRIES = 3000
     private const val MAX_XLSX_ENTRY_BYTES = 32 * 1024 * 1024
     private const val MAX_XLSX_TOTAL_BYTES = 96L * 1024L * 1024L
+    private const val MAX_XLSX_TOTAL_EXPANDED_BYTES = 128L * 1024L * 1024L
+    private const val MAX_XLSX_ROWS_PER_SHEET = 100_000
+    private const val MAX_XLSX_CELLS_PER_SHEET = 250_000
+    private const val MAX_XLSX_COLUMNS = 16_384
 
     private fun isRequiredXmlEntry(name: String): Boolean =
         name == "xl/workbook.xml" ||
@@ -106,9 +110,22 @@ object WardXlsx {
         return output.toByteArray()
     }
 
+    private fun drainBounded(input: InputStream, maxBytes: Long): Long {
+        val buffer = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            total += count
+            require(total <= maxBytes) { "Excel workbook expands beyond the safe import limit." }
+        }
+        return total
+    }
+
     fun read(input: InputStream): WardSheets {
         val entries = mutableMapOf<String, ByteArray>()
         var totalXmlBytes = 0L
+        var totalExpandedBytes = 0L
         var entryCount = 0
         ZipInputStream(input).use { zip ->
             while (true) {
@@ -118,8 +135,14 @@ object WardXlsx {
                 if (!entry.isDirectory && isRequiredXmlEntry(entry.name)) {
                     val data = readBounded(zip, MAX_XLSX_ENTRY_BYTES)
                     totalXmlBytes += data.size
+                    totalExpandedBytes += data.size
                     require(totalXmlBytes <= MAX_XLSX_TOTAL_BYTES) { "Excel workbook XML is too large to safely import." }
                     entries[entry.name] = data
+                } else if (!entry.isDirectory) {
+                    totalExpandedBytes += drainBounded(zip, MAX_XLSX_TOTAL_EXPANDED_BYTES - totalExpandedBytes)
+                }
+                require(totalExpandedBytes <= MAX_XLSX_TOTAL_EXPANDED_BYTES) {
+                    "Excel workbook expands beyond the safe import limit."
                 }
                 zip.closeEntry()
             }
@@ -237,14 +260,31 @@ object WardXlsx {
         var value = ""
         var inValue = false
         var inlineValue = StringBuilder()
+        var cellCount = 0
         var event = p.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
                 XmlPullParser.START_TAG -> when (p.name.substringAfter(':')) {
-                    "row" -> { row = mutableMapOf(); matrix += row!! }
+                    "row" -> {
+                        require(matrix.size < MAX_XLSX_ROWS_PER_SHEET) {
+                            "A worksheet contains too many rows to safely import."
+                        }
+                        row = mutableMapOf()
+                        matrix += row!!
+                    }
                     "c" -> {
+                        cellCount++
+                        require(cellCount <= MAX_XLSX_CELLS_PER_SHEET) {
+                            "A worksheet contains too many cells to safely import."
+                        }
                         val ref = p.getAttributeValue(null, "r") ?: ""
+                        require(ref.takeWhile { it.isLetter() }.length in 1..3) {
+                            "A worksheet contains an invalid cell reference."
+                        }
                         cellIndex = columnIndex(ref)
+                        require(cellIndex in 0 until MAX_XLSX_COLUMNS) {
+                            "A worksheet contains a cell outside the supported Excel column range."
+                        }
                         cellType = p.getAttributeValue(null, "t") ?: ""
                         value = ""
                         inlineValue = StringBuilder()
