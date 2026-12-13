@@ -76,10 +76,14 @@ private class LocalXrayStore(private val context: Context) {
     private val atomicIndex = AtomicFile(index)
 
     fun all(): List<LocalXray> {
+        val hasBase = index.exists()
+        val hasBackup = File(index.path + ".bak").exists()
+        if (!hasBase && !hasBackup) return emptyList()
         return try {
             val array = atomicIndex.openRead().bufferedReader(Charsets.UTF_8).use { JSONArray(it.readText()) }
-            (0 until array.length()).mapNotNull { i ->
-                val o = array.optJSONObject(i) ?: return@mapNotNull null
+            (0 until array.length()).map { i ->
+                val o = array.optJSONObject(i)
+                    ?: throw IllegalStateException("Archive index contains an invalid record at position $i.")
                 LocalXray(
                     id = o.optString("id"),
                     patientKey = o.optString("patientKey"),
@@ -96,7 +100,12 @@ private class LocalXrayStore(private val context: Context) {
                     savedAt = o.optLong("savedAt")
                 )
             }
-        } catch (_: Exception) { emptyList() }
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "The X-ray archive index could not be read. The original file has been preserved. Restore a ZIP or metadata backup.",
+                e
+            )
+        }
     }
 
     fun add(uri: Uri, patientKey: String, patientName: String, ip: String, age: String, sex: String, date: String, view: String, notes: String, mediaType: String = "image"): LocalXray {
@@ -216,7 +225,9 @@ private class LocalXrayStore(private val context: Context) {
             "This is not a Ward Manager metadata export."
         }
         val array = root.optJSONArray("records") ?: throw IllegalArgumentException("Metadata file has no records.")
-        val merged = all().associateBy { it.id }.toMutableMap()
+        // An explicit import may also be the recovery route for a damaged index.
+        val merged = runCatching { all() }.getOrDefault(emptyList()).associateBy { it.id }.toMutableMap()
+        val pendingRemoteRefs = mutableListOf<Triple<String, String, String>>()
         for (i in 0 until array.length()) {
             val o = array.optJSONObject(i) ?: continue
             val id = o.optString("id").ifBlank { UUID.randomUUID().toString() }
@@ -232,9 +243,15 @@ private class LocalXrayStore(private val context: Context) {
             )
             merged[id] = item
             val telegramId = o.optString("telegramFileId")
-            if (telegramId.isNotBlank() && item.filename.isNotBlank()) TelegramUploadRegistry.put(context, item.id, item.filename, telegramId)
+            if (telegramId.isNotBlank() && item.filename.isNotBlank() &&
+                TelegramUploadRegistry.get(context, id, item.filename).isBlank()) {
+                pendingRemoteRefs += Triple(id, item.filename, telegramId)
+            }
         }
         write(merged.values.toList())
+        pendingRemoteRefs.forEach { (id, filename, telegramId) ->
+            TelegramUploadRegistry.put(context, id, filename, telegramId)
+        }
         return array.length()
     }
 
@@ -346,7 +363,9 @@ private class LocalXrayStore(private val context: Context) {
             val text = manifestText ?: throw IllegalArgumentException("Backup manifest is missing.")
             val array = JSONArray(text)
             require(array.length() <= MAX_BACKUP_RECORDS) { "Backup contains too many archive records." }
-            val merged = all().associateBy { it.id }.toMutableMap()
+            // A ZIP restore is an explicit recovery action, so start from an empty
+            // index when the old index is unreadable rather than blocking recovery.
+            val merged = runCatching { all() }.getOrDefault(emptyList()).associateBy { it.id }.toMutableMap()
             val pendingRemoteRefs = mutableListOf<Triple<String, String, String>>()
             val retainedFiles = mutableSetOf<File>()
             var processed = 0
@@ -439,6 +458,8 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     val context = LocalContext.current
     val store = remember { LocalXrayStore(context) }
     val scope = rememberCoroutineScope()
+    val initialArchiveLoad = remember { runCatching { store.all() } }
+    var archiveLoadError by remember { mutableStateOf(initialArchiveLoad.exceptionOrNull()?.message) }
     var registryRevision by remember { mutableIntStateOf(0) }
     DisposableEffect(context) {
         val preferences = context.getSharedPreferences("telegram_uploaded_file_ids", Context.MODE_PRIVATE)
@@ -448,7 +469,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
         preferences.registerOnSharedPreferenceChangeListener(listener)
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    var records by remember { mutableStateOf(store.all()) }
+    var records by remember { mutableStateOf(initialArchiveLoad.getOrElse { emptyList() }) }
     var selectedPatient by remember { mutableStateOf<Map<String, String>?>(null) }
     var addPatientPickerOpen by remember { mutableStateOf(false) }
     var addPatientPickerQuery by remember { mutableStateOf("") }
@@ -542,6 +563,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                             ?: throw IllegalStateException("Unable to read metadata file")
                     }
                     records = withContext(Dispatchers.IO) { store.all() }
+                    archiveLoadError = null
                     error = "Metadata imported. $count record(s) processed."
                 } catch (e: Exception) { error = e.message ?: "Metadata import failed" }
                 busy = false
@@ -558,6 +580,7 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                             ?: throw IllegalStateException("Unable to read selected backup")
                     }
                     records = withContext(Dispatchers.IO) { store.all() }
+                    archiveLoadError = null
                     error = "Backup restored. Archive now contains ${records.size} item(s)."
                 } catch (e: Exception) { error = e.message ?: "Backup restore failed" }
                 busy = false
@@ -614,6 +637,29 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                 busy = false
             }
         }
+    }
+
+    if (archiveLoadError != null) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("X-ray archive needs recovery") },
+            text = {
+                Text(
+                    (archiveLoadError ?: "The archive could not be read.") +
+                        "\n\nChoose a ZIP backup to restore images/videos, or a metadata JSON export to recover the archive index."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    backupImporter.launch(arrayOf("application/zip", "application/octet-stream"))
+                }, enabled = !busy) { Text("Restore ZIP backup") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    metadataImporter.launch(arrayOf("application/json", "text/json", "text/plain"))
+                }, enabled = !busy) { Text("Import metadata JSON") }
+            }
+        )
     }
 
     val patientOptions = patientRows.distinctBy { patientKey(it) }.sortedBy { patientName(it) }
