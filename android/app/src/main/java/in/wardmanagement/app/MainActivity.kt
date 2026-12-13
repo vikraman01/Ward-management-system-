@@ -171,6 +171,27 @@ private fun WardApp() {
         }
     }
 
+
+    val investigationCsvExporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            busy = true
+            val rowsToExport = investigations.toList()
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { writeInvestigationCsv(it, rowsToExport) }
+                            ?: error("Unable to create the investigation CSV file")
+                    }
+                    message = "Exported " + rowsToExport.size + " investigation row(s) to CSV."
+                } catch (e: Exception) {
+                    message = "Investigation CSV export failed: " + (e.message ?: "Could not write CSV")
+                } finally { busy = false }
+            }
+        }
+    }
+
     Scaffold(
         containerColor = Pale,
         topBar = {
@@ -207,7 +228,11 @@ private fun WardApp() {
             when(tab) {
                 Tab.HOME -> HomeScreen(patients, investigations, onPatients = { tab = Tab.PATIENTS }, onTasks = { tab = Tab.TASKS }, onRefresh = { if (sheets.isNotEmpty()) exportLauncher.launch("Ward_Manager_Backup.xlsx") else config = true })
                 Tab.PATIENTS -> PatientScreen(patients, onRowsChanged = { persistSheet(patientSheet, it) })
-                Tab.TASKS -> InvestigationScreen(investigations, onRowsChanged = { persistSheet(investigationSheet, it) })
+                Tab.TASKS -> InvestigationScreen(
+                    investigations,
+                    onRowsChanged = { persistSheet(investigationSheet, it) },
+                    onExportCsv = { investigationCsvExporter.launch("Ward_Manager_Investigations.csv") }
+                )
                 Tab.XRAYS -> XrayArchiveScreen(patients)
                 Tab.CENSUS -> CensusScreen(census)
                 Tab.REPORTS -> ReportsScreen(patients, investigations)
@@ -397,44 +422,26 @@ private fun existingHeader(rows: List<Map<String, String>>, vararg aliases: Stri
 private fun patientDisplay(row: Map<String,String>) = rowValue(row, "Patient", "Patient Name", "Name", "Name of Patient").ifBlank { "Patient" }
 private fun patientIpDisplay(row: Map<String,String>) = rowValue(row, "IP_No", "IP No", "IP Number", "IP", "Inpatient Number")
 
-private fun parseExpectedDate(value: String): java.time.LocalDate? {
-    val raw = value.trim()
-    if (raw.isBlank()) return null
-    val candidates = listOf(
-        raw.take(10),
-        raw.substringBefore(' ')
-    ).distinct()
-    val formats = listOf(
-        java.time.format.DateTimeFormatter.ISO_LOCAL_DATE,
-        java.time.format.DateTimeFormatter.ofPattern("d/M/uuuu"),
-        java.time.format.DateTimeFormatter.ofPattern("d-M-uuuu"),
-        java.time.format.DateTimeFormatter.ofPattern("d.M.uuuu"),
-        java.time.format.DateTimeFormatter.ofPattern("uuuu/M/d"),
-        java.time.format.DateTimeFormatter.ofPattern("d MMM uuuu", java.util.Locale.getDefault())
-    )
-    for (candidate in candidates) {
-        for (format in formats) {
-            try { return java.time.LocalDate.parse(candidate, format) } catch (_: Exception) { }
+private fun isTaskComplete(row: Map<String, String>): Boolean = InvestigationDates.isComplete(row)
+
+private fun isTaskOverdue(row: Map<String, String>, today: java.time.LocalDate = java.time.LocalDate.now()): Boolean =
+    InvestigationDates.isOverdue(row, today)
+
+private fun writeInvestigationCsv(output: java.io.OutputStream, rows: List<Map<String, String>>) {
+    val headers = rows.flatMap { it.keys }.distinct()
+    fun escape(value: String): String {
+        val firstMeaningful = value.dropWhile { it.isWhitespace() }.firstOrNull()
+        val safe = if (firstMeaningful in setOf('=', '+', '-', '@', '\t', '\r')) "'$value" else value
+        return "\"" + safe.replace("\"", "\"\"") + "\""
+    }
+    output.bufferedWriter(Charsets.UTF_8).use { writer ->
+        writer.write(headers.joinToString(",") { escape(it) })
+        writer.newLine()
+        rows.forEach { row ->
+            writer.write(headers.joinToString(",") { escape(row[it].orEmpty()) })
+            writer.newLine()
         }
     }
-    // Excel's 1900 date system uses 1899-12-30 as the serial-date base.
-    val serial = raw.toDoubleOrNull()?.toLong()
-    if (serial != null && serial in 1..100000) {
-        return try { java.time.LocalDate.of(1899, 12, 30).plusDays(serial) } catch (_: Exception) { null }
-    }
-    return null
-}
-
-private fun isTaskComplete(row: Map<String, String>): Boolean =
-    rowValue(row, "Status").trim().equals("Done", true) ||
-        rowValue(row, "Status").trim().equals("Completed", true) ||
-        rowValue(row, "Status").trim().equals("Report received", true)
-
-private fun isTaskOverdue(row: Map<String, String>, today: java.time.LocalDate = java.time.LocalDate.now()): Boolean {
-    if (isTaskComplete(row)) return false
-    val due = parseExpectedDate(rowValue(row, "Expected_Report_Date", "Expected Date", "Due_Date", "Due Date", "Report Due Date"))
-        ?: return false
-    return due.isBefore(today)
 }
 
 @Composable
@@ -534,7 +541,11 @@ private fun PatientScreen(rows: List<Map<String,String>>, onRowsChanged: (List<M
 }
 
 @Composable
-private fun InvestigationScreen(rows: List<Map<String,String>>, onRowsChanged: (List<Map<String,String>>) -> Unit) {
+private fun InvestigationScreen(
+    rows: List<Map<String,String>>,
+    onRowsChanged: (List<Map<String,String>>) -> Unit,
+    onExportCsv: () -> Unit
+) {
     var query by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("All") }
     var editing by remember { mutableStateOf<Map<String,String>?>(null) }
@@ -556,6 +567,13 @@ private fun InvestigationScreen(rows: List<Map<String,String>>, onRowsChanged: (
             OutlinedTextField(query, { query = it }, modifier = Modifier.weight(1f), label = { Text("Search patient / investigation") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
             Spacer(Modifier.width(8.dp))
             FilledIconButton(onClick = { adding = true }) { Icon(Icons.Default.Add, "Add investigation") }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onExportCsv) {
+                Icon(Icons.Default.FileDownload, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Export CSV")
+            }
         }
         ScrollableTabRow(selectedTabIndex = statuses.indexOf(statusFilter), edgePadding = 0.dp) {
             statuses.forEach { s -> MaterialTab(selected = statusFilter == s, onClick = { statusFilter = s }, text = { Text(s) }) }
@@ -632,7 +650,7 @@ private fun InvestigationScreen(rows: List<Map<String,String>>, onRowsChanged: (
             onDismissRequest = { deleting = null },
             title = { Text("Delete investigation?") },
             text = { Text("${rowValue(r, "Task_or_Test", "Task", "Test")} for ${patientDisplay(r)} will be removed.") },
-            confirmButton = { TextButton(onClick = { onRowsChanged(rows.filterNot { it == r }); deleting = null }) { Text("Delete") } },
+            confirmButton = { TextButton(onClick = { onRowsChanged(rows.filterNot { it === r }); deleting = null }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } }
         )
     }
