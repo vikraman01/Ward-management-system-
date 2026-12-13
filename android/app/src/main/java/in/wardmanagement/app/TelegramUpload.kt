@@ -78,7 +78,8 @@ object TelegramConfigStore {
         val apiHash = telethon.optString("api_hash").trim()
         val session = telethon.optString("session_string").trim()
         val telethonChannel = telethon.optString("channel_id").trim()
-        val hasAnyTelethonField = apiId != 0 || apiHash.isNotBlank() || session.isNotBlank() || telethonChannel.isNotBlank()
+        val hasAnyTelethonField = apiId != 0 || apiHash.isNotBlank() || session.isNotBlank() ||
+            (json.optJSONObject("telethon") != null && telethonChannel.isNotBlank())
         val telethonConfigured = apiId > 0 && apiHash.isNotBlank() && session.isNotBlank() && telethonChannel.isNotBlank()
         require(!hasAnyTelethonField || telethonConfigured) {
             "Telethon configuration is incomplete. Provide api_id, api_hash, session_string and channel_id together."
