@@ -1,0 +1,14 @@
+# Local Android/Gradle state
+.gradle/
+local.properties
+**/build/
+
+# Private Telegram credentials and generated app-import JSON
+.env
+.env.*
+!.env.example
+bot-api-config.json
+telethon-config.json
+telegram-config.private.json
+*.jks
+*.keystore
