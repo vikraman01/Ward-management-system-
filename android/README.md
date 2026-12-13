@@ -66,13 +66,33 @@ GitHub Actions builds a debug APK on changes under `android/`.
 - Use synthetic data for testing until access controls, encryption, audit logging, backup and clinical validation are completed. Do not treat this initial build as a production clinical record system.
 
 
+## Telegram Bot API configuration
+
+A ready-to-copy Bot API example is provided at `android/bot-api-config.example.json`:
+
+```json
+{
+  "bot_token": "123456789:REPLACE_WITH_YOUR_BOT_TOKEN",
+  "bot_channel_id": "-1001234567890",
+  "auto_upload": true,
+  "protect_content": true,
+  "include_patient_details_in_caption": false
+}
+```
+
+1. Create a bot with [@BotFather](https://t.me/BotFather), copy its token into a **private copy** of the sample, and add the bot to your destination channel with permission to post.
+2. Set `bot_channel_id` to the destination channel ID.
+3. Import the completed JSON using Ward Manager's **Import Telegram config JSON** action.
+
+The example contains placeholders only. The Android app encrypts imported bot credentials with Android Keystore. The real JSON file is ignored by the Android folder's Git rules; do not commit it or share it.
+
 ## Telegram media backup with Telethon
 
 Ward Manager can run Telethon directly inside the Android APK using Chaquopy. No separate upload server is required.
 
 ### Import configuration
 
-Create a private JSON file with this structure (replace all example values):
+Use the provided `android/telethon-config.example.json` as the starting point. Make a private copy and replace the placeholders (the example JSON has the following structure):
 
 ```json
 {
@@ -91,6 +111,10 @@ Create a private JSON file with this structure (replace all example values):
 - Use **Test Telegram connection** to verify the session and channel access.
 
 The app encrypts the API ID, API hash and StringSession using AES-GCM with an Android Keystore key. The selected JSON is read in memory and is not copied into app-private storage. Remove the source JSON from shared storage after import.
+
+### Session-string environment template
+
+For command-line session generation or other trusted tooling, use `telegram-uploader/.env.example` as a variable-name reference. That file is for the optional **Pyrogram uploader service**, not a file that Android imports. Ward Manager's on-device Telethon integration imports the JSON format above. Do not copy a live session string into GitHub or share it; keep private `.env` and JSON copies out of version control.
 
 ### Implementation
 
