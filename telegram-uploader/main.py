@@ -33,6 +33,8 @@ def load_config() -> dict:
         if os.environ.get("WARD_MANAGER_CONFIG"):
             raise FileNotFoundError(f"WARD_MANAGER_CONFIG file does not exist: {CONFIG_PATH}")
         values = {}
+    if not isinstance(values, dict):
+        raise RuntimeError("Telegram uploader config must be a JSON object")
 
     env_values = {
         "api_id": "TELEGRAM_API_ID",
@@ -68,7 +70,18 @@ def load_config() -> dict:
         raise RuntimeError("TELEGRAM_API_ID must be a positive integer")
     if values["max_upload_bytes"] <= 0:
         raise RuntimeError("MAX_UPLOAD_BYTES must be a positive integer")
-    values["protect_content"] = bool(values.get("protect_content", True))
+    protect_value = values.get("protect_content", True)
+    if isinstance(protect_value, str):
+        normalized = protect_value.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            protect_value = True
+        elif normalized in {"0", "false", "no", "off"}:
+            protect_value = False
+        else:
+            raise RuntimeError("PROTECT_CONTENT must be true or false")
+    if not isinstance(protect_value, bool):
+        raise RuntimeError("protect_content must be a boolean")
+    values["protect_content"] = protect_value
     return values
 
 
