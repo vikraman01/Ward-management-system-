@@ -1,7 +1,10 @@
 config.json
+config.*.json
 *.session
 *.session-journal
 __pycache__/
 .venv/
 .env
+.env.*
+!.env.example
 uploads/
