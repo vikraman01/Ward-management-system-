@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import androidx.core.content.FileProvider
 import java.text.SimpleDateFormat
@@ -240,7 +241,7 @@ private class LocalXrayStore(private val context: Context) {
     fun exportCsv(output: OutputStream) {
         fun cell(value: String): String {
             val firstMeaningful = value.dropWhile { it.isWhitespace() }.firstOrNull()
-            val safe = if (firstMeaningful in setOf('=', '+', '@', '\\t', '\\r')) "'$value" else value
+            val safe = if (firstMeaningful in setOf('=', '+', '@', '\t', '\r')) "'$value" else value
             return "\"" + safe.replace("\"", "\"\"") + "\""
         }
         output.bufferedWriter(Charsets.UTF_8).use { writer ->
