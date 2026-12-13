@@ -81,11 +81,15 @@ private class LocalXrayStore(private val context: Context) {
         if (!hasBase && !hasBackup) return emptyList()
         return try {
             val array = atomicIndex.openRead().bufferedReader(Charsets.UTF_8).use { JSONArray(it.readText()) }
+            val seenIds = mutableSetOf<String>()
             (0 until array.length()).map { i ->
                 val o = array.optJSONObject(i)
                     ?: throw IllegalStateException("Archive index contains an invalid record at position $i.")
+                val id = o.optString("id")
+                require(id.isNotBlank()) { "Archive record $i has no ID." }
+                require(seenIds.add(id)) { "Archive index contains duplicate record ID '$id'." }
                 LocalXray(
-                    id = o.optString("id"),
+                    id = id,
                     patientKey = o.optString("patientKey"),
                     patientName = o.optString("patientName"),
                     ipNumber = o.optString("ipNumber"),
@@ -277,11 +281,20 @@ private class LocalXrayStore(private val context: Context) {
     fun exportBackup(output: OutputStream, selected: List<LocalXray> = all()) {
         ZipOutputStream(output.buffered()).use { zip ->
             val manifest = JSONArray()
+            val usedEntryNames = mutableSetOf<String>()
             selected.forEach { item ->
-                val file = File(item.filePath)
-                val localAvailable = file.exists()
-                val entryName = if (localAvailable) "files/${item.id}.${file.extension}" else ""
-                if (localAvailable) {
+                val file = item.filePath.takeIf { it.isNotBlank() }?.let(::File)
+                val localAvailable = file?.isFile == true
+                val archiveBase = "files/${item.id.replace(Regex("[^A-Za-z0-9._-]"), "_")}.${file?.extension.orEmpty()}"
+                var entryName = if (localAvailable) archiveBase else ""
+                var suffix = 2
+                while (entryName.isNotBlank() && !usedEntryNames.add(entryName)) {
+                    val extension = file?.extension.orEmpty()
+                    val stem = archiveBase.removeSuffix(".$extension")
+                    entryName = if (extension.isBlank()) "$stem ($suffix)" else "$stem ($suffix).$extension"
+                    suffix++
+                }
+                if (localAvailable && file != null) {
                     zip.putNextEntry(ZipEntry(entryName))
                     file.inputStream().buffered().use { it.copyTo(zip) }
                     zip.closeEntry()
@@ -351,6 +364,7 @@ private class LocalXrayStore(private val context: Context) {
                         val size = destination.outputStream().buffered().use {
                             copyZipEntryBounded(zip, it, MAX_BACKUP_FILE_BYTES)
                         }
+                        require(size > 0L) { "Backup contains an empty media file." }
                         totalMediaBytes += size
                         require(totalMediaBytes <= MAX_BACKUP_TOTAL_BYTES) { "Backup media exceeds the safe restore size limit." }
                         entries[entry.name] = destination
