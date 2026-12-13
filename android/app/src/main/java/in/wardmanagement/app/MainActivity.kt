@@ -322,7 +322,8 @@ private fun TopAppBarCompat(title: String, subtitle: String, onSettings: () -> U
 @Composable
 private fun HomeScreen(patients: List<Map<String,String>>, tasks: List<Map<String,String>>, onPatients: () -> Unit, onTasks: () -> Unit, onRefresh: () -> Unit) {
     val active = patients.count { rowValue(it, "Outcome", "Status").let { status -> status.isBlank() || status.equals("Admitted", true) || status.equals("Active", true) } }
-    val pending = tasks.count { rowValue(it, "Status").let { status -> !status.equals("Done", true) && !status.equals("Completed", true) && !status.equals("Report received", true) } }
+    val pending = tasks.count { !isTaskComplete(it) }
+    val overdue = tasks.count { isTaskOverdue(it) }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
         item {
             Text("Good day", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Navy)
@@ -333,6 +334,9 @@ private fun HomeScreen(patients: List<Map<String,String>>, tasks: List<Map<Strin
                 MetricCard("Inpatients", active.toString(), Icons.Default.Groups, Modifier.weight(1f))
                 MetricCard("Pending reports", pending.toString(), Icons.Default.PendingActions, Modifier.weight(1f))
             }
+        }
+        if (overdue > 0) item {
+            MetricCard("Overdue reports", overdue.toString(), Icons.Default.Warning, Modifier.fillMaxWidth())
         }
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
@@ -390,6 +394,46 @@ private fun existingHeader(rows: List<Map<String, String>>, vararg aliases: Stri
 }
 private fun patientDisplay(row: Map<String,String>) = rowValue(row, "Patient", "Patient Name", "Name", "Name of Patient").ifBlank { "Patient" }
 private fun patientIpDisplay(row: Map<String,String>) = rowValue(row, "IP_No", "IP No", "IP Number", "IP", "Inpatient Number")
+
+private fun parseExpectedDate(value: String): java.time.LocalDate? {
+    val raw = value.trim()
+    if (raw.isBlank()) return null
+    val candidates = listOf(
+        raw.take(10),
+        raw.substringBefore(' ')
+    ).distinct()
+    val formats = listOf(
+        java.time.format.DateTimeFormatter.ISO_LOCAL_DATE,
+        java.time.format.DateTimeFormatter.ofPattern("d/M/uuuu"),
+        java.time.format.DateTimeFormatter.ofPattern("d-M-uuuu"),
+        java.time.format.DateTimeFormatter.ofPattern("d.M.uuuu"),
+        java.time.format.DateTimeFormatter.ofPattern("uuuu/M/d"),
+        java.time.format.DateTimeFormatter.ofPattern("d MMM uuuu", java.util.Locale.getDefault())
+    )
+    for (candidate in candidates) {
+        for (format in formats) {
+            try { return java.time.LocalDate.parse(candidate, format) } catch (_: Exception) { }
+        }
+    }
+    // Excel's 1900 date system uses 1899-12-30 as the serial-date base.
+    val serial = raw.toDoubleOrNull()?.toLong()
+    if (serial != null && serial in 1..100000) {
+        return try { java.time.LocalDate.of(1899, 12, 30).plusDays(serial) } catch (_: Exception) { null }
+    }
+    return null
+}
+
+private fun isTaskComplete(row: Map<String, String>): Boolean =
+    rowValue(row, "Status").trim().equals("Done", true) ||
+        rowValue(row, "Status").trim().equals("Completed", true) ||
+        rowValue(row, "Status").trim().equals("Report received", true)
+
+private fun isTaskOverdue(row: Map<String, String>, today: java.time.LocalDate = java.time.LocalDate.now()): Boolean {
+    if (isTaskComplete(row)) return false
+    val due = parseExpectedDate(rowValue(row, "Expected_Report_Date", "Expected Date", "Due_Date", "Due Date", "Report Due Date"))
+        ?: return false
+    return due.isBefore(today)
+}
 
 @Composable
 private fun PatientScreen(rows: List<Map<String,String>>, onRowsChanged: (List<Map<String,String>>) -> Unit) {
@@ -494,12 +538,17 @@ private fun InvestigationScreen(rows: List<Map<String,String>>, onRowsChanged: (
     var editing by remember { mutableStateOf<Map<String,String>?>(null) }
     var adding by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Map<String,String>?>(null) }
-    val statuses = listOf("All", "Pending", "Sample collected", "Sent", "Report received", "Completed")
+    val statuses = listOf("All", "Overdue", "Pending", "Sample collected", "Sent", "Report received", "Completed")
     val filtered = rows.filter { r ->
         val status = rowValue(r, "Status").ifBlank { "Pending" }
+        val statusMatches = when (statusFilter) {
+            "All" -> true
+            "Overdue" -> isTaskOverdue(r)
+            else -> status.equals(statusFilter, true)
+        }
         listOf(patientDisplay(r), patientIpDisplay(r), rowValue(r, "Task_or_Test", "Task", "Test"), rowValue(r, "Ward/Bed", "Ward"), status).joinToString(" ").contains(query, true) &&
-            (statusFilter == "All" || status.equals(statusFilter, true))
-    }
+            statusMatches
+    }.sortedWith(compareByDescending<Map<String, String>> { isTaskOverdue(it) })
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it }, modifier = Modifier.weight(1f), label = { Text("Search patient / investigation") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
@@ -512,6 +561,7 @@ private fun InvestigationScreen(rows: List<Map<String,String>>, onRowsChanged: (
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
             items(filtered) { r ->
                 val status = rowValue(r, "Status").ifBlank { "Pending" }
+                val overdue = isTaskOverdue(r)
                 Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
                     Column(Modifier.padding(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -519,7 +569,13 @@ private fun InvestigationScreen(rows: List<Map<String,String>>, onRowsChanged: (
                                 Text(patientDisplay(r), fontWeight = FontWeight.Bold, color = Navy)
                                 Text("IP: ${patientIpDisplay(r)}", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                             }
-                            AssistChip(onClick = { editing = r }, label = { Text(status) })
+                            AssistChip(
+                                onClick = { editing = r },
+                                label = { Text(if (overdue) "Overdue" else status) },
+                                colors = if (overdue) AssistChipDefaults.assistChipColors(
+                                    labelColor = MaterialTheme.colorScheme.error
+                                ) else AssistChipDefaults.assistChipColors()
+                            )
                         }
                         Text(rowValue(r, "Task_or_Test", "Task", "Test"), color = Navy, fontWeight = FontWeight.SemiBold)
                         Text("${rowValue(r, "Ward/Bed", "Ward")}  •  Due: ${rowValue(r, "Expected_Report_Date", "Expected Date")}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
@@ -632,12 +688,14 @@ private fun CensusScreen(rows: List<Map<String,String>>) {
 @Composable
 private fun ReportsScreen(patients: List<Map<String,String>>, tasks: List<Map<String,String>>) {
     val wards = patients.groupBy { rowValue(it, "Ward", "Ward/Bed", "Unit").ifBlank { "Unassigned" } }
-    val pending = tasks.count { rowValue(it, "Status").let { status -> !status.equals("Done", true) && !status.equals("Completed", true) && !status.equals("Report received", true) } }
+    val pending = tasks.count { !isTaskComplete(it) }
+    val overdue = tasks.count { isTaskOverdue(it) }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Text("Reports & summaries", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Navy) }
         item { MetricCard("Patients in register", patients.size.toString(), Icons.Default.Groups) }
         item { MetricCard("Currently admitted", patients.count { rowValue(it, "Outcome", "Status").let { s -> s.isBlank() || s.equals("Admitted", true) || s.equals("Active", true) } }.toString(), Icons.Default.LocalHospital) }
         item { MetricCard("Pending investigations", pending.toString(), Icons.Default.Science) }
+        item { MetricCard("Overdue investigations", overdue.toString(), Icons.Default.Warning) }
         item { Text("Ward distribution", fontWeight = FontWeight.Bold) }
         items(wards.toList()) { (ward, list) ->
             Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
