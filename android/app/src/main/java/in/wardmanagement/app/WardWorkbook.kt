@@ -22,15 +22,20 @@ class WardLocalStore(context: Context) {
     private val atomicFile = AtomicFile(file)
 
     fun load(): WardSheets {
+        val hasBase = file.exists()
+        val hasBackup = java.io.File(file.path + ".bak").exists()
+        if (!hasBase && !hasBackup) return emptyMap()
         return try {
             val root = atomicFile.openRead().bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
             buildMap {
                 val keys = root.keys()
                 while (keys.hasNext()) {
                     val name = keys.next()
-                    val array = root.optJSONArray(name) ?: JSONArray()
+                    val array = root.optJSONArray(name)
+                        ?: throw IllegalStateException("Worksheet '$name' is not a valid row array.")
                     put(name, (0 until array.length()).mapNotNull { index ->
-                        val row = array.optJSONObject(index) ?: return@mapNotNull null
+                        val row = array.optJSONObject(index)
+                            ?: throw IllegalStateException("Worksheet '$name' contains an invalid row at index $index.")
                         buildMap {
                             val columns = row.keys()
                             while (columns.hasNext()) {
@@ -41,7 +46,12 @@ class WardLocalStore(context: Context) {
                     })
                 }
             }
-        } catch (_: Exception) { emptyMap() }
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "The saved ward workbook could not be read. Your original local file has been left untouched. Import a valid Excel backup to recover.",
+                e
+            )
+        }
     }
 
     fun save(sheets: WardSheets) {
