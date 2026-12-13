@@ -346,7 +346,7 @@ object TelegramUploadQueue {
         notes: String,
         recordId: String = file.name
     ) {
-        if (!file.exists() || !file.isFile || recordId.isBlank()) return
+        if (!file.exists() || !file.isFile || file.length() == 0L || recordId.isBlank()) return
         val previousStatus = TelegramUploadRegistry.status(context, recordId)
         if (previousStatus !in setOf("Queued", "Uploading", "Retrying")) {
             TelegramUploadRegistry.setStatus(context, recordId, "Queued")
@@ -383,7 +383,7 @@ class TelegramUploadWorker(
         try {
             val file = File(inputData.getString(KEY_PATH).orEmpty())
             val recordId = inputData.getString(KEY_RECORD_ID).orEmpty().ifBlank { file.name }
-            if (!file.exists() || !file.isFile) {
+            if (!file.exists() || !file.isFile || file.length() == 0L) {
                 TelegramUploadRegistry.setStatus(applicationContext, recordId, "Local file missing")
                 return@withContext Result.failure()
             }
