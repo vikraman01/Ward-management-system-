@@ -150,21 +150,37 @@ private class LocalXrayStore(private val context: Context) {
     }
 
     fun cleanupUploadedLocalCopies(): Pair<Int, Long> {
-        var deletedCount = 0
-        var freedBytes = 0L
-        val updated = all().map { item ->
+        val current = all()
+        val candidates = current.mapNotNull { item ->
             val file = item.filePath.takeIf { it.isNotBlank() }?.let(::File)
             val telegramId = TelegramUploadRegistry.get(context, item.id, item.filename)
-            if (file != null && file.exists() && telegramId.isNotBlank()) {
-                val size = file.length()
-                if (file.delete()) {
-                    deletedCount++
-                    freedBytes += size
-                    item.copy(filePath = "")
-                } else item
-            } else item
+            if (file != null && file.isFile && telegramId.isNotBlank()) item to file else null
         }
-        write(updated)
+        if (candidates.isEmpty()) return 0 to 0L
+
+        // Commit the index before unlinking media. If the atomic index write fails,
+        // every original file is still intact and referenced by the old index.
+        val candidateIds = candidates.map { it.first.id }.toSet()
+        write(current.map { if (it.id in candidateIds) it.copy(filePath = "") else it })
+
+        var deletedCount = 0
+        var freedBytes = 0L
+        val undeletedPaths = mutableMapOf<String, String>()
+        candidates.forEach { (item, file) ->
+            val size = file.length()
+            if (file.delete()) {
+                deletedCount++
+                freedBytes += size
+            } else {
+                undeletedPaths[item.id] = file.absolutePath
+            }
+        }
+        // A failed unlink must not make a still-present local file disappear from the UI.
+        if (undeletedPaths.isNotEmpty()) {
+            write(all().map { item ->
+                undeletedPaths[item.id]?.let { item.copy(filePath = it) } ?: item
+            })
+        }
         return deletedCount to freedBytes
     }
 
@@ -220,7 +236,11 @@ private class LocalXrayStore(private val context: Context) {
     }
 
     fun exportCsv(output: OutputStream) {
-        fun cell(value: String): String = "\"" + value.replace("\"", "\"\"") + "\""
+        fun cell(value: String): String {
+            val firstMeaningful = value.dropWhile { it.isWhitespace() }.firstOrNull()
+            val safe = if (firstMeaningful in setOf('=', '+', '-', '@')) "'$value" else value
+            return "\"" + safe.replace("\"", "\"\"") + "\""
+        }
         output.bufferedWriter(Charsets.UTF_8).use { writer ->
             writer.write("record_id,patient_name,age,sex,ip_number,date,view,notes,media_type,filename,local_available,telegram_uploaded,telegram_file_id,saved_at")
             writer.newLine()
@@ -264,45 +284,125 @@ private class LocalXrayStore(private val context: Context) {
         }
     }
 
+    private fun copyZipEntryBounded(input: InputStream, output: OutputStream, maxBytes: Long): Long {
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            total += count
+            require(total <= maxBytes) { "Backup contains an oversized file." }
+            output.write(buffer, 0, count)
+        }
+        return total
+    }
+
     fun restoreBackup(input: InputStream): Int {
         val folder = File(context.filesDir, "xray_archive").apply { mkdirs() }
         val entries = mutableMapOf<String, File>()
-        ZipInputStream(input.buffered()).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                if (!entry.isDirectory && entry.name.startsWith("files/") &&
-                    !entry.name.contains("..") && entry.name.substringAfterLast('/').isNotBlank()) {
-                    val destination = File(folder, "restore_${UUID.randomUUID()}_${entry.name.substringAfterLast('/')}")
-                    destination.outputStream().buffered().use { zip.copyTo(it) }
-                    entries[entry.name] = destination
-                } else if (!entry.isDirectory && entry.name == "manifest.json") {
-                    val manifestText = zip.readBytes().toString(Charsets.UTF_8)
-                    val array = JSONArray(manifestText)
-                    val restored = all().toMutableList()
-                    for (i in 0 until array.length()) {
-                        val o = array.optJSONObject(i) ?: continue
-                        val archivedPath = o.optString("archiveEntry")
-                        val restoredFile = entries[archivedPath]
-                        val id = o.optString("id").ifBlank { UUID.randomUUID().toString() }
-                        restored += LocalXray(
-                            id = id, patientKey = o.optString("patientKey"),
-                            patientName = o.optString("patientName"), ipNumber = o.optString("ipNumber"),
-                            patientAge = o.optString("patientAge"), patientSex = o.optString("patientSex"),
-                            dateTaken = o.optString("dateTaken"), view = o.optString("view"),
-                            notes = o.optString("notes"), filePath = restoredFile?.absolutePath.orEmpty(),
-                            filename = o.optString("filename", restoredFile?.name.orEmpty()),
-                            mediaType = o.optString("mediaType", "image"), savedAt = o.optLong("savedAt")
-                        )
-                        val telegramId = o.optString("telegramFileId")
-                        if (telegramId.isNotBlank()) TelegramUploadRegistry.put(context, id, o.optString("filename", restoredFile?.name.orEmpty()), telegramId)
+        val createdFiles = mutableListOf<File>()
+        var manifestText: String? = null
+        var totalMediaBytes = 0L
+        var entryCount = 0
+
+        try {
+            ZipInputStream(input.buffered()).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    entryCount++
+                    require(entryCount <= MAX_BACKUP_ENTRIES) { "Backup contains too many ZIP entries." }
+                    if (entry.isDirectory) {
+                        require(entry.name == "files/") { "Backup contains an unexpected directory." }
+                    } else if (entry.name == "manifest.json") {
+                        require(manifestText == null) { "Backup contains more than one manifest." }
+                        val bytes = ByteArrayOutputStream()
+                        copyZipEntryBounded(zip, bytes, MAX_BACKUP_MANIFEST_BYTES)
+                        manifestText = bytes.toString(Charsets.UTF_8.name())
+                    } else {
+                        require(entry.name.startsWith("files/") &&
+                            entry.name.length > 6 &&
+                            entry.name.substring(6).matches(Regex("[A-Za-z0-9._-]+")) &&
+                            !entry.name.substring(6).contains("..")) {
+                            "Backup contains an unsafe or unsupported file path."
+                        }
+                        require(!entries.containsKey(entry.name)) { "Backup contains duplicate media entries." }
+                        val destination = File(folder, "restore_${UUID.randomUUID()}_${entry.name.substringAfterLast('/')}")
+                        val size = destination.outputStream().buffered().use {
+                            copyZipEntryBounded(zip, it, MAX_BACKUP_FILE_BYTES)
+                        }
+                        totalMediaBytes += size
+                        require(totalMediaBytes <= MAX_BACKUP_TOTAL_BYTES) { "Backup media exceeds the safe restore size limit." }
+                        entries[entry.name] = destination
+                        createdFiles += destination
                     }
-                    write(restored.distinctBy { it.id })
-                    return restored.size
+                    zip.closeEntry()
                 }
-                zip.closeEntry()
             }
+
+            val text = manifestText ?: throw IllegalArgumentException("Backup manifest is missing.")
+            val array = JSONArray(text)
+            require(array.length() <= MAX_BACKUP_RECORDS) { "Backup contains too many archive records." }
+            val merged = all().associateBy { it.id }.toMutableMap()
+            val pendingRemoteRefs = mutableListOf<Triple<String, String, String>>()
+            val retainedFiles = mutableSetOf<File>()
+            var processed = 0
+
+            for (i in 0 until array.length()) {
+                val o = array.optJSONObject(i) ?: continue
+                val id = o.optString("id").ifBlank { UUID.randomUUID().toString() }
+                val archivedPath = o.optString("archiveEntry")
+                val restoredFile = if (archivedPath.isBlank()) null else
+                    entries[archivedPath] ?: throw IllegalArgumentException("Backup media is missing for archive record $id.")
+                val existing = merged[id]
+                val existingLocalFile = existing?.filePath?.takeIf { it.isNotBlank() }?.let(::File)
+                    ?.takeIf { it.isFile }
+                val chosenFile = existingLocalFile ?: restoredFile
+                val item = if (existing != null) {
+                    // Repeated restores are idempotent: keep the current record and its
+                    // local media; only fill a missing local copy from the backup.
+                    if (existingLocalFile == null && restoredFile != null) {
+                        existing.copy(filePath = restoredFile.absolutePath)
+                    } else existing
+                } else {
+                    LocalXray(
+                        id = id, patientKey = o.optString("patientKey"),
+                        patientName = o.optString("patientName"), ipNumber = o.optString("ipNumber"),
+                        patientAge = o.optString("patientAge"), patientSex = o.optString("patientSex"),
+                        dateTaken = o.optString("dateTaken"), view = o.optString("view"),
+                        notes = o.optString("notes"), filePath = chosenFile?.absolutePath.orEmpty(),
+                        filename = o.optString("filename", restoredFile?.name.orEmpty()),
+                        mediaType = o.optString("mediaType", "image"), savedAt = o.optLong("savedAt")
+                    )
+                }
+                merged[id] = item
+                if (chosenFile != null && restoredFile == chosenFile) retainedFiles += restoredFile
+                val telegramId = o.optString("telegramFileId")
+                val filename = o.optString("filename", item.filename)
+                if (telegramId.isNotBlank() && TelegramUploadRegistry.get(context, id, item.filename).isBlank()) {
+                    pendingRemoteRefs += Triple(id, filename, telegramId)
+                }
+                processed++
+            }
+
+            // The index is committed before preferences are updated or temporary copies removed.
+            write(merged.values.toList())
+            pendingRemoteRefs.forEach { (id, filename, telegramId) ->
+                TelegramUploadRegistry.put(context, id, filename, telegramId)
+            }
+            createdFiles.filterNot { it in retainedFiles }.forEach { it.delete() }
+            return processed
+        } catch (e: Exception) {
+            createdFiles.forEach { it.delete() }
+            throw e
         }
-        throw IllegalArgumentException("This ZIP is not a valid Ward Manager archive backup.")
+    }
+
+    private companion object {
+        const val MAX_BACKUP_ENTRIES = 5000
+        const val MAX_BACKUP_RECORDS = 20000
+        const val MAX_BACKUP_MANIFEST_BYTES = 32L * 1024L * 1024L
+        const val MAX_BACKUP_FILE_BYTES = 2L * 1024L * 1024L * 1024L
+        const val MAX_BACKUP_TOTAL_BYTES = 4L * 1024L * 1024L * 1024L
     }
 
     private fun write(items: List<LocalXray>) {
