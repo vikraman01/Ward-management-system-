@@ -75,6 +75,16 @@ private class LocalXrayStore(private val context: Context) {
     private val index = File(folder, "index.json")
     private val atomicIndex = AtomicFile(index)
 
+    // Never trust a path restored from an old/corrupted local index. Archive media
+    // operations are restricted to files directly inside this app-private folder.
+    private fun managedFile(path: String): File? = try {
+        if (path.isBlank()) null else {
+            val root = folder.canonicalFile
+            val candidate = File(path).canonicalFile
+            candidate.takeIf { it.parentFile == root }
+        }
+    } catch (_: Exception) { null }
+
     fun all(): List<LocalXray> {
         val hasBase = index.exists()
         val hasBackup = File(index.path + ".bak").exists()
@@ -98,7 +108,7 @@ private class LocalXrayStore(private val context: Context) {
                     dateTaken = o.optString("dateTaken"),
                     view = o.optString("view"),
                     notes = o.optString("notes"),
-                    filePath = o.optString("filePath"),
+                    filePath = managedFile(o.optString("filePath"))?.absolutePath.orEmpty(),
                     filename = o.optString("filename"),
                     mediaType = o.optString("mediaType", "image"),
                     savedAt = o.optLong("savedAt")
@@ -138,7 +148,13 @@ private class LocalXrayStore(private val context: Context) {
             throw e
         }
         val item = LocalXray(id, patientKey, patientName, ip, age, sex, date, view, notes, file.absolutePath, file.name, mediaType, System.currentTimeMillis())
-        write(all().plus(item))
+        try {
+            write(all().plus(item))
+        } catch (e: Exception) {
+            // A failed index commit must not leave an unreferenced media file behind.
+            file.delete()
+            throw e
+        }
         return item
     }
 
@@ -150,7 +166,7 @@ private class LocalXrayStore(private val context: Context) {
         }
         // Persist metadata first. If the index write fails, keep the original media file.
         write(updated)
-        if (target.filePath.isNotBlank()) File(target.filePath).delete()
+        managedFile(target.filePath)?.delete()
     }
 
     fun delete(id: String) {
@@ -160,15 +176,15 @@ private class LocalXrayStore(private val context: Context) {
         // Commit the index before deleting media so a failed write cannot orphan a record.
         write(remaining)
         TelegramUploadRegistry.remove(context, id)
-        if (target.filePath.isNotBlank()) File(target.filePath).delete()
+        managedFile(target.filePath)?.delete()
     }
 
     fun cleanupUploadedLocalCopies(): Pair<Int, Long> {
         val current = all()
         val candidates = current.mapNotNull { item ->
-            val file = item.filePath.takeIf { it.isNotBlank() }?.let(::File)
+            val file = managedFile(item.filePath)
             val telegramId = TelegramUploadRegistry.get(context, item.id, item.filename)
-            if (file != null && file.isFile && telegramId.isNotBlank()) item to file else null
+            if (file != null && file.isFile && file.length() > 0L && telegramId.isNotBlank()) item to file else null
         }
         if (candidates.isEmpty()) return 0 to 0L
 
@@ -236,7 +252,8 @@ private class LocalXrayStore(private val context: Context) {
             val o = array.optJSONObject(i) ?: continue
             val id = o.optString("id").ifBlank { UUID.randomUUID().toString() }
             val existing = merged[id]
-            val localPath = existing?.filePath?.takeIf { it.isNotBlank() && File(it).exists() }.orEmpty()
+            val localPath = existing?.filePath?.let { managedFile(it) }
+                ?.takeIf { it.isFile && it.length() > 0L }?.absolutePath.orEmpty()
             val item = LocalXray(
                 id = id, patientKey = o.optString("patientKey"), patientName = o.optString("patientName"),
                 ipNumber = o.optString("ipNumber"), patientAge = o.optString("patientAge"),
@@ -283,7 +300,7 @@ private class LocalXrayStore(private val context: Context) {
             val manifest = JSONArray()
             val usedEntryNames = mutableSetOf<String>()
             selected.forEach { item ->
-                val file = item.filePath.takeIf { it.isNotBlank() }?.let(::File)
+                val file = managedFile(item.filePath)
                 val localAvailable = file?.isFile == true && file.length() > 0L
                 val safeId = item.id.replace(Regex("[^A-Za-z0-9._-]"), "_").replace("..", "_").take(128).ifBlank { "record" }
                 val archiveBase = "files/$safeId.${file?.extension.orEmpty()}"
@@ -392,8 +409,8 @@ private class LocalXrayStore(private val context: Context) {
                 val restoredFile = if (archivedPath.isBlank()) null else
                     entries[archivedPath] ?: throw IllegalArgumentException("Backup media is missing for archive record $id.")
                 val existing = merged[id]
-                val existingLocalFile = existing?.filePath?.takeIf { it.isNotBlank() }?.let(::File)
-                    ?.takeIf { it.isFile }
+                val existingLocalFile = existing?.filePath?.let { managedFile(it) }
+                    ?.takeIf { it.isFile && it.length() > 0L }
                 val chosenFile = existingLocalFile ?: restoredFile
                 val item = if (existing != null) {
                     // Repeated restores are idempotent: keep the current record and its
