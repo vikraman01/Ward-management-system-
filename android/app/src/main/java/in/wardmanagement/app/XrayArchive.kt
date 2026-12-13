@@ -1,6 +1,7 @@
 package com.wardmanagement.app
 
 import android.content.Context
+import android.content.ClipData
 import android.util.AtomicFile
 import android.net.Uri
 import android.content.Intent
@@ -516,6 +517,8 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
     var mediaFilter by remember { mutableStateOf("All") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var remotePreviewError by remember { mutableStateOf<String?>(null) }
+    var downloadingRecordId by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<LocalXray?>(null) }
     var confirmDelete by remember { mutableStateOf<LocalXray?>(null) }
     var confirmDeleteLocal by remember { mutableStateOf<LocalXray?>(null) }
@@ -970,42 +973,105 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                             style = MaterialTheme.typography.labelSmall
                         )
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        if (localAvailable) {
-                            TextButton(onClick = { if (x.mediaType == "video") openVideoExternally(context, x) { error = it } else preview = x }) { Text(if (x.mediaType == "video") "Play video" else "View full image") }
-                        }
-                        if (telegramFileId.isNotBlank()) {
-                            TextButton(onClick = {
-                                busy = true
-                                scope.launch {
-                                    try {
-                                        val downloaded = withContext(Dispatchers.IO) {
-                                            TelegramRemoteFile.download(context, telegramFileId, x.filename)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (localAvailable) {
+                                TextButton(
+                                    onClick = {
+                                        if (x.mediaType == "video") openVideoExternally(context, x) { remotePreviewError = it }
+                                        else preview = x
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (x.mediaType == "video") "Play video" else "View full image", maxLines = 1)
+                                }
+                            }
+                            if (telegramFileId.isNotBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        if (busy) return@TextButton
+                                        busy = true
+                                        error = null
+                                        remotePreviewError = null
+                                        downloadingRecordId = x.id
+                                        scope.launch {
+                                            try {
+                                                val downloaded = withContext(Dispatchers.IO) {
+                                                    TelegramRemoteFile.download(context, telegramFileId, x.filename)
+                                                }
+                                                require(downloaded.isFile && downloaded.length() > 0L) {
+                                                    "Telegram returned an empty or unavailable file."
+                                                }
+                                                val remoteCopy = x.copy(filePath = downloaded.absolutePath)
+                                                if (x.mediaType == "video") {
+                                                    openVideoExternally(context, remoteCopy) { remotePreviewError = it }
+                                                } else {
+                                                    preview = remoteCopy
+                                                }
+                                            } catch (e: Exception) {
+                                                remotePreviewError = "Could not open Telegram media. ${e.message ?: "Unknown download error"}"
+                                            } finally {
+                                                busy = false
+                                                downloadingRecordId = null
+                                            }
                                         }
-                                        val remoteCopy = x.copy(filePath = downloaded.absolutePath)
-                                        if (x.mediaType == "video") openVideoExternally(context, remoteCopy) { error = it }
-                                        else preview = remoteCopy
-                                    } catch (e: Exception) {
-                                        error = "Could not retrieve Telegram file: ${e.message}"
-                                    } finally { busy = false }
+                                    },
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (downloadingRecordId == x.id) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Downloading", maxLines = 1)
+                                    } else {
+                                        Text("View Telegram file", maxLines = 1)
+                                    }
                                 }
-                            }, enabled = !busy) { Text("View Telegram file") }
-                            TextButton(onClick = { confirmDeleteLocal = x }, enabled = !busy) { Text("Delete local copy") }
-                        } else if (localAvailable) {
-                            TextButton(onClick = {
-                                if (!TelegramConfigStore.isAutoUploadReady(context)) {
-                                    error = "Configure Telegram backup and enable automatic uploads before retrying."
-                                } else {
-                                    TelegramUploadQueue.enqueue(
-                                        context, File(x.filePath), x.patientName, x.patientAge, x.patientSex,
-                                        x.ipNumber, x.dateTaken, x.view, x.notes, x.id
-                                    )
-                                    error = "Backup upload queued. Keep the local file until the archive shows it as uploaded."
-                                }
-                            }, enabled = !busy && uploadStatus !in setOf("Queued", "Uploading", "Retrying")) { Text("Retry backup") }
+                            }
                         }
-                        TextButton(onClick = { confirmDelete = x }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                            Icon(Icons.Default.Delete, null); Text("Delete")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (telegramFileId.isNotBlank() && localAvailable) {
+                                TextButton(
+                                    onClick = { confirmDeleteLocal = x },
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Delete local copy", maxLines = 1) }
+                            } else if (telegramFileId.isBlank() && localAvailable) {
+                                TextButton(
+                                    onClick = {
+                                        if (!TelegramConfigStore.isAutoUploadReady(context)) {
+                                            remotePreviewError = "Configure Telegram backup and enable automatic uploads before retrying."
+                                        } else {
+                                            TelegramUploadQueue.enqueue(
+                                                context, File(x.filePath), x.patientName, x.patientAge, x.patientSex,
+                                                x.ipNumber, x.dateTaken, x.view, x.notes, x.id
+                                            )
+                                            remotePreviewError = "Backup upload queued. Keep the local file until the archive shows it as uploaded."
+                                        }
+                                    },
+                                    enabled = !busy && uploadStatus !in setOf("Queued", "Uploading", "Retrying"),
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Retry backup", maxLines = 1) }
+                            }
+                            TextButton(
+                                onClick = { confirmDelete = x },
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                            ) {
+                                Icon(Icons.Default.Delete, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Delete", maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -1118,6 +1184,16 @@ fun XrayArchiveScreen(patientRows: List<Map<String, String>>) {
                 preview = null
             },
             onImageError = { error = "Image preview failed. Try a JPG or PNG copy." }
+        )
+    }
+    remotePreviewError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { remotePreviewError = null },
+            title = { Text("Telegram media") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { remotePreviewError = null }) { Text("OK") }
+            }
         )
     }
     if (confirmBulkCleanup) {
@@ -1261,6 +1337,7 @@ private fun openVideoExternally(context: Context, video: LocalXray, onError: (St
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mimeType)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            clipData = ClipData.newUri(context.contentResolver, "Ward Manager media", uri)
         }
         context.startActivity(Intent.createChooser(intent, "Play CT video with"))
     } catch (e: Exception) {
