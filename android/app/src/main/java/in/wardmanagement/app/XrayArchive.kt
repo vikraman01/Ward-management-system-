@@ -208,7 +208,9 @@ private class LocalXrayStore(private val context: Context) {
     }
 
     fun importMetadata(input: InputStream): Int {
-        val root = JSONObject(input.bufferedReader(Charsets.UTF_8).use { it.readText() })
+        val bytes = ByteArrayOutputStream()
+        copyZipEntryBounded(input, bytes, MAX_BACKUP_MANIFEST_BYTES)
+        val root = JSONObject(bytes.toString(Charsets.UTF_8.name()))
         require(root.optString("format") == "ward-manager-xray-metadata") {
             "This is not a Ward Manager metadata export."
         }
@@ -238,7 +240,7 @@ private class LocalXrayStore(private val context: Context) {
     fun exportCsv(output: OutputStream) {
         fun cell(value: String): String {
             val firstMeaningful = value.dropWhile { it.isWhitespace() }.firstOrNull()
-            val safe = if (firstMeaningful in setOf('=', '+', '-', '@')) "'$value" else value
+            val safe = if (firstMeaningful in setOf('=', '+', '@', '\\t', '\\r')) "'$value" else value
             return "\"" + safe.replace("\"", "\"\"") + "\""
         }
         output.bufferedWriter(Charsets.UTF_8).use { writer ->
@@ -304,6 +306,7 @@ private class LocalXrayStore(private val context: Context) {
         var manifestText: String? = null
         var totalMediaBytes = 0L
         var entryCount = 0
+        var indexCommitted = false
 
         try {
             ZipInputStream(input.buffered()).use { zip ->
@@ -386,13 +389,16 @@ private class LocalXrayStore(private val context: Context) {
 
             // The index is committed before preferences are updated or temporary copies removed.
             write(merged.values.toList())
+            indexCommitted = true
             pendingRemoteRefs.forEach { (id, filename, telegramId) ->
                 TelegramUploadRegistry.put(context, id, filename, telegramId)
             }
             createdFiles.filterNot { it in retainedFiles }.forEach { it.delete() }
             return processed
         } catch (e: Exception) {
-            createdFiles.forEach { it.delete() }
+            // Once the index is committed, retained files are live data and must
+            // never be removed by rollback of a later preferences/cleanup failure.
+            if (!indexCommitted) createdFiles.forEach { it.delete() }
             throw e
         }
     }
