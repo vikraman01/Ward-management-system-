@@ -50,6 +50,26 @@ jobs:
           python -m py_compile android/app/src/main/python/telethon_bridge.py
           python -m py_compile telegram-uploader/main.py
 
+      - name: Validate Telegram configuration templates
+        run: |
+          python -m json.tool android/bot-api-config.example.json >/dev/null
+          python -m json.tool android/telethon-config.example.json >/dev/null
+          python -m json.tool telegram-uploader/config.example.json >/dev/null
+          python - <<'PY'
+          from pathlib import Path
+          env_text = Path("telegram-uploader/.env.example").read_text(encoding="utf-8")
+          required = (
+              "TELEGRAM_API_ID=",
+              "TELEGRAM_API_HASH=",
+              "TELEGRAM_SESSION_STRING=",
+              "TELEGRAM_CHANNEL_ID=",
+              "UPLOADER_ACCESS_KEY=",
+          )
+          missing = [key for key in required if key not in env_text]
+          if missing:
+              raise SystemExit("Missing environment template keys: " + ", ".join(missing))
+          PY
+
       # Same builder toolchain used by the FlipDuplex Android workflow.
       - uses: gradle/actions/setup-gradle@v4
         with:
