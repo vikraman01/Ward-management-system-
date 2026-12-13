@@ -11,14 +11,75 @@ from pyrogram import Client
 from starlette.background import BackgroundTask
 
 CONFIG_PATH = Path(os.environ.get("WARD_MANAGER_CONFIG", "config.json"))
-config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise RuntimeError(f"{name} must be true or false")
+
+
+def load_config() -> dict:
+    """Load private JSON config, with environment variables taking precedence."""
+    if CONFIG_PATH.is_file():
+        values = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    else:
+        if os.environ.get("WARD_MANAGER_CONFIG"):
+            raise FileNotFoundError(f"WARD_MANAGER_CONFIG file does not exist: {CONFIG_PATH}")
+        values = {}
+
+    env_values = {
+        "api_id": "TELEGRAM_API_ID",
+        "api_hash": "TELEGRAM_API_HASH",
+        "session_string": "TELEGRAM_SESSION_STRING",
+        "channel_id": "TELEGRAM_CHANNEL_ID",
+        "access_key": "UPLOADER_ACCESS_KEY",
+        "max_upload_bytes": "MAX_UPLOAD_BYTES",
+    }
+    for config_key, env_key in env_values.items():
+        value = os.environ.get(env_key)
+        if value is not None and value.strip():
+            values[config_key] = value.strip()
+
+    if "PROTECT_CONTENT" in os.environ:
+        values["protect_content"] = _env_bool("PROTECT_CONTENT", True)
+
+    required = ("api_id", "api_hash", "session_string", "channel_id", "access_key")
+    missing = [key for key in required if not str(values.get(key, "")).strip()]
+    if missing:
+        raise RuntimeError(
+            "Missing required Telegram uploader settings: "
+            + ", ".join(missing)
+            + ". Copy .env.example to .env or configure config.json."
+        )
+
+    try:
+        values["api_id"] = int(values["api_id"])
+        values["max_upload_bytes"] = int(values.get("max_upload_bytes", 2 * 1024 * 1024 * 1024))
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("TELEGRAM_API_ID and MAX_UPLOAD_BYTES must be integers") from exc
+    if values["api_id"] <= 0:
+        raise RuntimeError("TELEGRAM_API_ID must be a positive integer")
+    if values["max_upload_bytes"] <= 0:
+        raise RuntimeError("MAX_UPLOAD_BYTES must be a positive integer")
+    values["protect_content"] = bool(values.get("protect_content", True))
+    return values
+
+
+config = load_config()
+MAX_UPLOAD_BYTES = config["max_upload_bytes"]
 client = Client(
     "ward_manager_uploader",
-    api_id=int(config["api_id"]),
+    api_id=config["api_id"],
     api_hash=config["api_hash"],
     session_string=config["session_string"],
 )
-MAX_UPLOAD_BYTES = int(config.get("max_upload_bytes", 2 * 1024 * 1024 * 1024))
 
 
 @asynccontextmanager
