@@ -521,7 +521,7 @@ private fun PatientScreen(rows: List<Map<String,String>>, onRowsChanged: (List<M
                 )
                 fields.forEachIndexed { index, field ->
                     val key = existingHeader(rows, *aliases[index].toTypedArray())
-                    if (values[index].isNotBlank() || index == 0) newRow[key] = values[index]
+                    newRow[key] = values[index]
                 }
                 val updated = if (adding) rows + newRow else rows.map { if (it === source) newRow else it }
                 onRowsChanged(updated)
@@ -638,7 +638,7 @@ private fun InvestigationScreen(
                 val newRow = source.toMutableMap()
                 fields.forEachIndexed { i, f ->
                     val key = existingHeader(rows, *aliases[i].toTypedArray())
-                    if (values[i].isNotBlank()) newRow[key] = values[i]
+                    newRow[key] = values[i]
                 }
                 onRowsChanged(if (adding) rows + newRow else rows.map { if (it === source) newRow else it })
                 adding = false; editing = null
