@@ -88,7 +88,10 @@ private fun WardApp() {
         scope.launch {
             try {
                 workbookSaveMutex.withLock {
-                    withContext(Dispatchers.IO) { store.save(updated) }
+                    // Read the latest state only after acquiring the lock. Rapid edits
+                    // may queue multiple saves; an older snapshot must never overwrite a newer one.
+                    val latest = sheets.toMap()
+                    withContext(Dispatchers.IO) { store.save(latest) }
                 }
                 message = "Changes saved locally • Offline mode"
             } catch (e: Exception) {
@@ -403,7 +406,7 @@ private fun PatientScreen(rows: List<Map<String,String>>, onRowsChanged: (List<M
                                 updated[outcomeKey] = "Discharged"
                                 val dischargeKey = existingHeader(rows, "Discharge_Date", "Date Discharged")
                                 if (updated[dischargeKey].isNullOrBlank()) updated[dischargeKey] = java.time.LocalDate.now().toString()
-                                onRowsChanged(rows.map { if (it === p || it == p) updated else it })
+                                onRowsChanged(rows.map { if (it === p) updated else it })
                             }) { Text("Discharge") }
                             TextButton(onClick = { deleting = p }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") }
                         }
@@ -442,7 +445,7 @@ private fun PatientScreen(rows: List<Map<String,String>>, onRowsChanged: (List<M
                     val key = existingHeader(rows, *aliases[index].toTypedArray())
                     if (values[index].isNotBlank() || index == 0) newRow[key] = values[index]
                 }
-                val updated = if (adding) rows + newRow else rows.map { if (it == source) newRow else it }
+                val updated = if (adding) rows + newRow else rows.map { if (it === source) newRow else it }
                 onRowsChanged(updated)
                 adding = false; editing = null
             }
@@ -453,7 +456,7 @@ private fun PatientScreen(rows: List<Map<String,String>>, onRowsChanged: (List<M
             onDismissRequest = { deleting = null },
             title = { Text("Delete patient?") },
             text = { Text("This removes ${patientDisplay(p)} from the patient register. This cannot be undone.") },
-            confirmButton = { TextButton(onClick = { onRowsChanged(rows.filterNot { it == p }); deleting = null }) { Text("Delete") } },
+            confirmButton = { TextButton(onClick = { onRowsChanged(rows.filterNot { it === p }); deleting = null }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } }
         )
     }
@@ -536,7 +539,7 @@ private fun InvestigationScreen(rows: List<Map<String,String>>, onRowsChanged: (
                     val key = existingHeader(rows, *aliases[i].toTypedArray())
                     if (values[i].isNotBlank()) newRow[key] = values[i]
                 }
-                onRowsChanged(if (adding) rows + newRow else rows.map { if (it == source) newRow else it })
+                onRowsChanged(if (adding) rows + newRow else rows.map { if (it === source) newRow else it })
                 adding = false; editing = null
             }
         )
