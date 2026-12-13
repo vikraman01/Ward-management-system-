@@ -56,7 +56,11 @@ GitHub Actions builds a debug APK on changes under `android/`.
 - Imported records are stored in app-private storage. Uninstalling the app or clearing its data removes the local database and X-ray archive.
 - Export the workbook regularly and back up X-ray images separately; the workbook export does not include X-ray image files.
 - Patient and investigation screens support local add/edit/delete workflows; admission/discharge and investigation changes are stored in the local workbook.
-- The archive supports image/video filtering, metadata export, ZIP backup/restore and Telegram-backed remote retrieval.
+- The archive supports image/video filtering, metadata export, ZIP backup/restore, Telegram-backed remote retrieval and retry of failed uploads.
+- ZIP restore is repeatable: restoring the same backup does not duplicate archive records or retain duplicate extracted media. Restore input is bounded by entry, manifest and media-size limits.
+- If the local workbook or X-ray archive index is unreadable, the app preserves the original file and offers an explicit Excel, ZIP or metadata recovery route instead of silently treating it as empty.
+- Metadata CSV export prefixes spreadsheet-formula-like values to reduce formula-injection risk when opened in spreadsheet software.
+- The investigation tracker identifies overdue reports from expected report dates, including common date strings and Excel serial dates.
 - The local workbook and archive indexes use atomic file replacement. The workbook importer rejects oversized XML entries.
 - The app does not yet provide multi-user synchronisation, role-based access, audit history or encryption of the local clinical database. Treat it as a single-device utility, not a production clinical record system.
 - Use synthetic data for testing until access controls, encryption, audit logging, backup and clinical validation are completed. Do not treat this initial build as a production clinical record system.
