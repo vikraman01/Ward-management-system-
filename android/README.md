@@ -44,7 +44,7 @@ Other worksheets are retained during import/export, even if they are not yet sho
 ## Build
 
 1. Open the `android/` directory in Android Studio (Koala or newer).
-2. Use JDK 17 and install Android SDK 35.
+2. Use JDK 17 and install Android SDK 36.
 3. Sync Gradle.
 4. Build > Build APK(s).
 
