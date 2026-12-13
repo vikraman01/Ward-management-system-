@@ -291,7 +291,7 @@ private class LocalXrayStore(private val context: Context) {
                 while (entryName.isNotBlank() && !usedEntryNames.add(entryName)) {
                     val extension = file?.extension.orEmpty()
                     val stem = archiveBase.removeSuffix(".$extension")
-                    entryName = if (extension.isBlank()) "$stem ($suffix)" else "$stem ($suffix).$extension"
+                    entryName = if (extension.isBlank()) "${stem}_$suffix" else "${stem}_$suffix.$extension"
                     suffix++
                 }
                 if (localAvailable && file != null) {
