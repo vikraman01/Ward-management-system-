@@ -10,5 +10,6 @@ local.properties
 bot-api-config.json
 telethon-config.json
 telegram-config.private.json
+*config.private.json
 *.jks
 *.keystore
