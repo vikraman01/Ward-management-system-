@@ -119,8 +119,10 @@ private fun WardApp() {
                     }
                     workbookSaveMutex.withLock {
                         withContext(Dispatchers.IO) { store.save(imported) }
+                        // Publish the imported state before releasing the save lock;
+                        // queued edits must not write the previous workbook over it.
+                        sheets = imported
                     }
-                    sheets = imported
                     loadError = null
                     message = "Imported ${imported.size} worksheet(s) • Saved locally"
                 } catch (e: Exception) {
